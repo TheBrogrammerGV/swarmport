@@ -1,4 +1,4 @@
-# SwarmPort private alpha · v0.1.0-alpha.1
+# SwarmPort private alpha · v0.1.0-alpha.2
 
 This preview is for trusted local projects on Apple Silicon macOS and x86-64 Linux with glibc. It is unsigned. Git and an authenticated GitHub CLI with access to TheBrogrammerGV/swarmport are required for the download instructions. No Rust installation is needed to run the binaries.
 
@@ -7,7 +7,7 @@ This preview is for trusted local projects on Apple Silicon macOS and x86-64 Lin
 Download the installer into a new directory, review it and run it as your normal user.
 
 ```sh
-gh release download v0.1.0-alpha.1 --repo TheBrogrammerGV/swarmport --pattern install.sh
+gh release download v0.1.0-alpha.2 --repo TheBrogrammerGV/swarmport --pattern install.sh
 sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
 swarmport --version

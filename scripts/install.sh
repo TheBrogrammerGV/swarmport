@@ -2,7 +2,7 @@
 # Install a verified native archive, or remove only our own unchanged binary.
 set -eu
 repo=TheBrogrammerGV/swarmport
-version=0.1.0-alpha.1
+version=0.1.0-alpha.2
 dir=${SWARMPORT_BIN_DIR:-"$HOME/.local/bin"}
 bin="$dir/swarmport"
 marker="$dir/.swarmport.sha256"
