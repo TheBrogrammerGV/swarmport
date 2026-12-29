@@ -15,3 +15,5 @@ serde_json = "1"
 tokio = { version = "1", features = ["net", "signal", "time", "macros", "rt"] }
 devmesh-domain = { path = "../devmesh-domain" }
 rusqlite = { version = "0.37", features = ["bundled"] }
+devmesh-net = { path = "../devmesh-net" }
+getrandom = "0.4"

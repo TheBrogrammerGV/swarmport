@@ -62,3 +62,13 @@ Send a JSON object to `POST /v1/services` using the same UID-authenticated socke
 Each entry has the form `{"name":"api","address":"127.0.0.1:8100"}`. Names follow session naming rules. IPv4 and IPv6 loopback addresses require a nonzero port. The request and response limits are 16 KiB each. Responses include `api_version`, `session_id` and a `services` array. List and apply return the full session registry sorted by name. Other actions return the affected entry.
 
 Registration conflicts and capacity violations return 409. Invalid entries return 400. Missing services and inactive sessions return 404. Queries never fall back to another session. A transaction verifies the session before each operation. SQLite cascades deletion to its registrations on expiry, explicit deletion and startup lease cleanup. Persistent registrations can outlive the listening process.
+
+## M4 HTTP routing
+
+The optional loopback listener is separate from the Unix socket. Status reports the bound proxy address or null. An authenticated control client can send `POST /v1/token` with `{"session_id":1,"base":2}` to rotate a session's 32-byte random bearer token. The base ID is optional. Any process with control access can issue these grants. Tokens are kept in memory and omitted from status and discovery.
+
+Each HTTP request must provide one `X-DevMesh-Token` and one case-sensitive service name in `X-DevMesh-Service`. The proxy checks the primary lease before resolving a session override or an explicitly granted, active base. Unavailable overrides never trigger fallback. The upstream receives its own Host and the original application Authorization header. The proxy strips routing credentials and hop-by-hop headers. Responses include `X-DevMesh-Revision` and disable caching.
+
+Control mutations publish a new immutable snapshot under the store lock. Each request selects a destination from one revision before reading the body. In-flight requests retain that destination. Invalid credentials return 401, missing routes 404, upstream failures 502 and forwarding timeouts 504.
+
+M4 supports plain HTTP/1 origin-form requests, one per connection. Bodies are buffered up to 8 MiB each, with a 10-second forwarding deadline, a 15-second connection limit and at most 128 concurrent connections. Upgrades, CONNECT, streaming and upstream TLS are outside this implementation.

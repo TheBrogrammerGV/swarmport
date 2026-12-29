@@ -6,7 +6,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub struct Store(pub(super) Connection);
+pub struct Store {
+    pub(super) db: Connection,
+    pub(super) routes: Option<tokio::sync::watch::Sender<devmesh_net::Snapshot>>,
+}
 
 #[derive(Debug)]
 pub enum Error {
@@ -20,6 +23,7 @@ pub enum Error {
     ServiceMissing,
     ServiceFull,
     Storage,
+    ProxyDisabled,
 }
 
 impl From<rusqlite::Error> for Error {
@@ -55,12 +59,17 @@ impl Store {
         );
         DELETE FROM sessions WHERE expires_at IS NOT NULL;",
         )?;
-        Ok(Self(db))
+        Ok(Self { db, routes: None })
     }
 
-    pub fn sweep(&self) -> rusqlite::Result<()> {
-        self.0
-            .execute("DELETE FROM sessions WHERE expires_at <= ?1", [now()])?;
+    pub fn sweep(&self) -> Result<(), Error> {
+        if self
+            .db
+            .execute("DELETE FROM sessions WHERE expires_at <= ?1", [now()])?
+            > 0
+        {
+            self.publish()?;
+        }
         Ok(())
     }
 
@@ -70,7 +79,7 @@ impl Store {
 
     fn execute(&mut self, command: SessionCommand, time: i64) -> Result<Vec<Session>, Error> {
         use SessionCommand::*;
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         tx.execute("DELETE FROM sessions WHERE expires_at <= ?1", [time])?;
         let lease = |ttl| deadline(time, ttl).ok_or(Error::Invalid);
         let target = match &command {

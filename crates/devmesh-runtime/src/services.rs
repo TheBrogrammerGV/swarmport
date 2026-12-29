@@ -23,7 +23,7 @@ impl Store {
     pub fn services(&mut self, request: ServiceCommand) -> Result<Vec<Service>, Error> {
         use ServiceAction::*;
         let id = request.session_id;
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         let active=tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND (expires_at IS NULL OR expires_at>?2))",
             params![id,now()],|row|row.get::<_,bool>(0))?;
@@ -109,7 +109,8 @@ mod tests {
             },
         }))
         .unwrap();
-        db.0.execute("UPDATE sessions SET expires_at=0", [])
+        db.db
+            .execute("UPDATE sessions SET expires_at=0", [])
             .unwrap();
         assert!(matches!(
             db.services(command(ServiceAction::List)),
@@ -117,8 +118,9 @@ mod tests {
         ));
         db.sweep().unwrap();
         assert_eq!(
-            db.0.query_row("SELECT count(*) FROM services", [], |row| row
-                .get::<_, i64>(0))
+            db.db
+                .query_row("SELECT count(*) FROM services", [], |row| row
+                    .get::<_, i64>(0))
                 .unwrap(),
             0
         );

@@ -15,7 +15,17 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run in the foreground until SIGINT or SIGTERM
-    Daemon,
+    Daemon {
+        /// Enable the HTTP proxy on a loopback IP:port (0 chooses a free port)
+        #[arg(long)]
+        proxy: Option<std::net::SocketAddr>,
+    },
+    /// Rotate and print the session proxy credential
+    Token {
+        session_id: i64,
+        #[arg(long)]
+        base: Option<i64>,
+    },
     /// Manage sessions owned by the local user
     Session {
         #[command(subcommand)]
@@ -193,7 +203,12 @@ async fn main() -> ExitCode {
                     }
                 })
         }
-        Command::Daemon => devmesh_runtime::serve(&path).await,
+        Command::Daemon { proxy } => devmesh_runtime::serve(&path, proxy).await,
+        Command::Token { session_id, base } => {
+            devmesh_runtime::token(&path, devmesh_protocol::TokenRequest { session_id, base })
+                .await
+                .map(|token| println!("{token}"))
+        }
         Command::Status { json } => devmesh_runtime::status(&path).await.map(|status| {
             if json {
                 println!("{}", serde_json::json!(status));
@@ -202,6 +217,9 @@ async fn main() -> ExitCode {
                     "DevMesh {} running (PID {}, API v{})",
                     status.daemon_version, status.pid, status.api_version
                 );
+                if let Some(address) = status.proxy {
+                    println!("Proxy {address}");
+                }
             }
         }),
     };

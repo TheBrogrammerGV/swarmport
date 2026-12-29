@@ -51,7 +51,11 @@ fn daemon_lifecycle() {
 }
 
 fn start(path: &Path) -> Daemon {
-    let mut daemon = Daemon(cli(path).arg("daemon").spawn().unwrap());
+    start_with(path, &[])
+}
+
+fn start_with(path: &Path, args: &[&str]) -> Daemon {
+    let mut daemon = Daemon(cli(path).arg("daemon").args(args).spawn().unwrap());
     for _ in 0..250 {
         if path.exists() {
             break;
@@ -219,5 +223,85 @@ fn service_discovery_is_scoped_and_atomic() {
             .unwrap_err()
             .contains("session_missing_or_expired")
     );
+    stop(daemon, &path);
+}
+
+fn upstream(label: &'static str) -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let task = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\nping") {
+            let mut buf = [0; 1024];
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0 && request.len() < 8192);
+            request.extend_from_slice(&buf[..n]);
+        }
+        let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("post /check?q=1 http/1.1"));
+        assert!(!request.contains("x-devmesh-"));
+        assert!(!request.contains("x-private"));
+        assert!(request.contains("authorization: bearer app"));
+        write!(
+            stream,
+            "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{label}",
+            label.len()
+        )
+        .unwrap();
+    });
+    (address, task)
+}
+
+fn proxy_call(address: &str, token: &str, service: &str) -> String {
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(stream,"POST /check?q=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nX-DevMesh-Token: {token}\r\nX-DevMesh-Service: {service}\r\nAuthorization: Bearer app\r\nConnection: close, x-private\r\nX-Private: remove\r\n\r\nping").unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    reply
+}
+
+#[test]
+fn proxy_routes_overrides_and_revokes_access() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("private/control.sock");
+    let daemon = start_with(&path, &["--proxy", "127.0.0.1:0"]);
+    let status = cli(&path).args(["status", "--json"]).output().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    let address = json["proxy"].as_str().unwrap();
+    let base = session(&path, &["create", "base", "--persistent"])[0]["id"].to_string();
+    let feature = session(&path, &["create", "feature"])[0]["id"].to_string();
+    let issue = |args: &[&str]| {
+        let output = cli(&path).arg("token").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let (a, first) = upstream("base");
+    let (b, second) = upstream("feature");
+    service(&path, &base, &["register", "api", &a]).unwrap();
+    let old = issue(&[&feature]);
+    assert!(proxy_call(address, &old, "api").starts_with("HTTP/1.1 404"));
+    let token = issue(&[&feature, "--base", &base]);
+    assert!(proxy_call(address, &old, "api").starts_with("HTTP/1.1 401"));
+    service(&path, &feature, &["register", "api", &b]).unwrap();
+    let custom = proxy_call(address, &token, "api");
+    assert!(custom.starts_with("HTTP/1.1 201") && custom.ends_with("feature"));
+    assert!(custom.to_lowercase().contains("x-devmesh-revision:"));
+    second.join().unwrap();
+    service(&path, &feature, &["unregister", "api"]).unwrap();
+    assert!(proxy_call(address, &token, "api").ends_with("base"));
+    first.join().unwrap();
+    session(&path, &["delete", &feature]);
+    assert!(proxy_call(address, &token, "api").starts_with("HTTP/1.1 401"));
     stop(daemon, &path);
 }

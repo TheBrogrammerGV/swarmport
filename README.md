@@ -2,7 +2,7 @@
 
 A local Rust runtime for routing application traffic across independent development sessions.
 
-**M3 · Service registration and discovery.** The CLI manages sessions through a local daemon on macOS and Linux. Application traffic routing is planned.
+**M4 · Session-aware HTTP routing.** A local daemon manages sessions, discovers services and optionally proxies HTTP requests on macOS and Linux.
 
 ## Try it
 
@@ -47,6 +47,22 @@ cargo run -- service --session 1 unregister api
 ```
 
 Registration rejects duplicates. Applying a JSON manifest adds or updates all listed names in one transaction and preserves unlisted names. In this example, `api` moves to port 8100 and `web` appears on port 8080. The registry accepts up to 64 named loopback endpoints per session. Discovery returns stored addresses without starting services, checking availability or forwarding traffic.
+
+## Route an HTTP request
+
+Start the daemon with `cargo run -- daemon --proxy 127.0.0.1:9000` instead of the default control-only command. Use port 0 for a dynamically assigned port and check `cargo run -- status` for the address.
+
+With an HTTP app listening on 127.0.0.1:8000, run the following in another terminal. Substitute your session ID for 1.
+
+```sh
+cargo run -- session create demo
+cargo run -- service --session 1 register api 127.0.0.1:8000
+token=$(cargo run --quiet -- token 1)
+printf 'X-DevMesh-Token: %s\n' "$token" | curl -H @- -H 'X-DevMesh-Service: api' http://127.0.0.1:9000/
+unset token
+```
+
+Each `token` command replaces the previous credential for that session. Keep it private. To opt into shared services, run `token 1 --base 2` with an active base session. This grants access to every service in session 2 unless overridden by name in session 1. Without a base, a missing service returns 404. Tokens expire with their sessions and are cleared on daemon restart.
 
 ## Getting started
 

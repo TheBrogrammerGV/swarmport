@@ -157,6 +157,13 @@ version = "0.1.0"
 [[package]]
 name = "devmesh-net"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "tokio",
+]
 
 [[package]]
 name = "devmesh-protocol"
@@ -172,7 +179,9 @@ dependencies = [
  "anyhow",
  "bytes",
  "devmesh-domain",
+ "devmesh-net",
  "devmesh-protocol",
+ "getrandom",
  "http-body-util",
  "hyper",
  "hyper-util",

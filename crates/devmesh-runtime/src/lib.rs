@@ -1,5 +1,9 @@
 //! Same-user HTTP/1 control plane over Unix domain sockets.
+mod routing;
 mod services;
+use devmesh_protocol::{TOKEN_PATH, TokenReply, TokenRequest};
+use std::net::SocketAddr;
+use tokio::net::TcpListener;
 mod sessions;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -67,7 +71,12 @@ impl Drop for SocketGuard<'_> {
     }
 }
 
-fn response(method: &Method, path: &str, authorized: bool) -> Response<Full<Bytes>> {
+fn response(
+    method: &Method,
+    path: &str,
+    authorized: bool,
+    proxy: Option<SocketAddr>,
+) -> Response<Full<Bytes>> {
     let (code, body) = if !authorized {
         (StatusCode::FORBIDDEN, r#"{"error":"forbidden"}"#.to_owned())
     } else if path != STATUS_PATH {
@@ -82,6 +91,7 @@ fn response(method: &Method, path: &str, authorized: bool) -> Response<Full<Byte
             api_version: API_VERSION,
             daemon_version: env!("CARGO_PKG_VERSION").into(),
             pid: std::process::id(),
+            proxy,
         };
         (StatusCode::OK, serde_json::json!(status).to_string())
     };
@@ -91,7 +101,8 @@ fn response(method: &Method, path: &str, authorized: bool) -> Response<Full<Byte
 fn json_response(code: StatusCode, body: String) -> Response<Full<Bytes>> {
     let mut builder = Response::builder()
         .status(code)
-        .header("content-type", "application/json");
+        .header("content-type", "application/json")
+        .header("cache-control", "no-store");
     if code == StatusCode::METHOD_NOT_ALLOWED {
         builder = builder.header("allow", "GET");
     }
@@ -108,10 +119,12 @@ async fn handle(
     req: Request<hyper::body::Incoming>,
     authorized: bool,
     store: Arc<Mutex<Store>>,
+    proxy: Option<SocketAddr>,
 ) -> Response<Full<Bytes>> {
+    let token_request = req.uri().path() == TOKEN_PATH;
     let service_request = req.uri().path() == SERVICE_PATH;
-    if !authorized || (!service_request && req.uri().path() != SESSION_PATH) {
-        return response(req.method(), req.uri().path(), authorized);
+    if !authorized || (!token_request && !service_request && req.uri().path() != SESSION_PATH) {
+        return response(req.method(), req.uri().path(), authorized, proxy);
     }
     if req.method() != Method::POST {
         let mut reply = failure(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
@@ -129,11 +142,26 @@ async fn handle(
     let body = body.to_bytes();
     let result = tokio::task::spawn_blocking(move || {
         let mut store = store.lock().map_err(|_| Error::Storage)?;
-        if service_request {
+        if token_request {
+            let req = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
+            let token = store.issue(req)?;
+            Ok(serde_json::json!(TokenReply {
+                api_version: API_VERSION,
+                token
+            }))
+        } else if service_request {
             let cmd: ServiceCommand =
                 serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
             let session_id = cmd.session_id;
+            use devmesh_protocol::ServiceAction;
+            let mutation = !matches!(
+                cmd.command,
+                ServiceAction::List | ServiceAction::Resolve { .. }
+            );
             let services = store.services(cmd)?;
+            if mutation {
+                store.publish()?;
+            }
             Ok(serde_json::json!(ServiceReply {
                 api_version: API_VERSION,
                 session_id,
@@ -141,7 +169,11 @@ async fn handle(
             }))
         } else {
             let cmd = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
+            let mutation = !matches!(cmd, SessionCommand::List | SessionCommand::Inspect { .. });
             let sessions = store.run(cmd)?;
+            if mutation {
+                store.publish()?;
+            }
             Ok(serde_json::json!(SessionReply {
                 api_version: API_VERSION,
                 sessions
@@ -151,6 +183,7 @@ async fn handle(
     .await;
     match result {
         Ok(Ok(reply)) => json_response(StatusCode::OK, reply.to_string()),
+        Ok(Err(Error::ProxyDisabled)) => failure(StatusCode::CONFLICT, "proxy_disabled"),
         Ok(Err(Error::BadCommand)) => failure(StatusCode::BAD_REQUEST, "invalid_command"),
         Ok(Err(Error::InvalidService)) => failure(StatusCode::BAD_REQUEST, "invalid_service"),
         Ok(Err(Error::ServiceMissing)) => failure(StatusCode::NOT_FOUND, "service_not_found"),
@@ -164,7 +197,16 @@ async fn handle(
     }
 }
 
-pub async fn serve(path: &Path) -> Result<()> {
+pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
+    let tcp = if let Some(address) = bind {
+        ensure!(address.ip().is_loopback(), "proxy must bind to loopback");
+        Some(TcpListener::bind(address).await?)
+    } else {
+        None
+    };
+    let proxy = tcp.as_ref().map(TcpListener::local_addr).transpose()?;
+    let mut traffic = JoinSet::new();
+    let (sender, routes) = tokio::sync::watch::channel(devmesh_net::Snapshot::default());
     check_directory(path, true)?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -176,7 +218,14 @@ pub async fn serve(path: &Path) -> Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     let mut db_path = path.as_os_str().to_owned();
     db_path.push(".sqlite3");
-    let store = Arc::new(Mutex::new(Store::open(Path::new(&db_path))?));
+    let mut db = Store::open(Path::new(&db_path))?;
+    if let Some(address) = proxy {
+        db.routes = Some(sender);
+        db.publish()
+            .map_err(|_| anyhow::anyhow!("cannot load routing table"))?;
+        eprintln!("DevMesh proxy on {address}");
+    }
+    let store = Arc::new(Mutex::new(db));
     let mut sweep = tokio::time::interval(Duration::from_secs(1));
     eprintln!("DevMesh listening on {}", path.display());
     let mut connections = JoinSet::new();
@@ -186,7 +235,12 @@ pub async fn serve(path: &Path) -> Result<()> {
             _ = terminate.recv() => break,
             _ = sweep.tick() => {
                 let store=store.clone();
-                tokio::task::spawn_blocking(move || store.lock().expect("session store").sweep()).await??;
+                tokio::task::spawn_blocking(move || store.lock().expect("session store").sweep()).await?.map_err(|_|anyhow::anyhow!("session cleanup failed"))?;
+            }
+            Some(_) = traffic.join_next()=>{},
+            accepted=async {tcp.as_ref().expect("enabled proxy").accept().await}, if tcp.is_some() && traffic.len()<128=>{
+                let (stream,_)=accepted?;
+                traffic.spawn(devmesh_net::serve_connection(stream,routes.clone()));
             }
             Some(_) = connections.join_next() => {},
             accepted = listener.accept(), if connections.len() < 64 => {
@@ -195,7 +249,7 @@ pub async fn serve(path: &Path) -> Result<()> {
                 let store=store.clone();
                 connections.spawn(async move {
                     let service = service_fn(move |req: Request<hyper::body::Incoming>| { let store=store.clone(); async move {
-                        Ok::<_, Infallible>(handle(req,authorized,store).await) }
+                        Ok::<_, Infallible>(handle(req,authorized,store,proxy).await) }
                     });
                     let connection = server::conn::http1::Builder::new()
                         .keep_alive(false).serve_connection(TokioIo::new(stream), service);
@@ -205,6 +259,8 @@ pub async fn serve(path: &Path) -> Result<()> {
         }
     }
     drop(listener);
+    drop(tcp);
+    while traffic.join_next().await.is_some() {}
     while connections.join_next().await.is_some() {}
     Ok(())
 }
@@ -234,6 +290,15 @@ pub async fn service(path: &Path, command: ServiceCommand) -> Result<ServiceRepl
         "unexpected service reply"
     );
     Ok(reply)
+}
+
+pub async fn token(path: &Path, command: TokenRequest) -> Result<String> {
+    let req = Request::post(TOKEN_PATH)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(serde_json::to_vec(&command)?)))?;
+    let reply: TokenReply = serde_json::from_slice(&request(path, req).await?)?;
+    ensure!(reply.api_version == API_VERSION, "unsupported API version");
+    Ok(reply.token)
 }
 
 pub async fn session(path: &Path, command: SessionCommand) -> Result<SessionReply> {
@@ -288,7 +353,7 @@ mod tests {
     #[test]
     fn unauthorized_peers_cannot_read_status() {
         assert_eq!(
-            response(&Method::GET, STATUS_PATH, false).status(),
+            response(&Method::GET, STATUS_PATH, false, None).status(),
             StatusCode::FORBIDDEN
         );
     }

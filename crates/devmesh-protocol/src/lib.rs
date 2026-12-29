@@ -9,6 +9,7 @@ pub struct Status {
     pub api_version: u32,
     pub daemon_version: String,
     pub pid: u32,
+    pub proxy: Option<std::net::SocketAddr>,
 }
 
 pub const SESSION_PATH: &str = "/v1/sessions";
@@ -68,4 +69,19 @@ pub struct ServiceReply {
     pub api_version: u32,
     pub session_id: i64,
     pub services: Vec<Service>,
+}
+
+pub const TOKEN_PATH: &str = "/v1/token";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenRequest {
+    pub session_id: i64,
+    pub base: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct TokenReply {
+    pub api_version: u32,
+    pub token: String,
 }
