@@ -8,7 +8,7 @@ use std::{
 };
 
 fn cli(path: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_devmesh"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_swarmport"));
     cmd.arg("--socket").arg(path);
     cmd
 }
@@ -243,7 +243,7 @@ fn upstream(label: &'static str) -> (String, std::thread::JoinHandle<()>) {
         }
         let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
         assert!(request.starts_with("post /check?q=1 http/1.1"));
-        assert!(!request.contains("x-devmesh-"));
+        assert!(!request.contains("x-swarmport-"));
         assert!(!request.contains("x-private"));
         assert!(request.contains("authorization: bearer app"));
         write!(
@@ -261,7 +261,7 @@ fn proxy_call(address: &str, token: &str, service: &str) -> String {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    write!(stream,"POST /check?q=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nX-DevMesh-Token: {token}\r\nX-DevMesh-Service: {service}\r\nAuthorization: Bearer app\r\nConnection: close, x-private\r\nX-Private: remove\r\n\r\nping").unwrap();
+    write!(stream,"POST /check?q=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nX-SwarmPort-Token: {token}\r\nX-SwarmPort-Service: {service}\r\nAuthorization: Bearer app\r\nConnection: close, x-private\r\nX-Private: remove\r\n\r\nping").unwrap();
     let mut reply = String::new();
     stream.read_to_string(&mut reply).unwrap();
     reply
@@ -296,7 +296,7 @@ fn proxy_routes_overrides_and_revokes_access() {
     service(&path, &feature, &["register", "api", &b]).unwrap();
     let custom = proxy_call(address, &token, "api");
     assert!(custom.starts_with("HTTP/1.1 201") && custom.ends_with("feature"));
-    assert!(custom.to_lowercase().contains("x-devmesh-revision:"));
+    assert!(custom.to_lowercase().contains("x-swarmport-revision:"));
     second.join().unwrap();
     service(&path, &feature, &["unregister", "api"]).unwrap();
     assert!(proxy_call(address, &token, "api").ends_with("base"));
@@ -395,7 +395,7 @@ fn worktree_ownership_and_process_lifecycle() {
         "--",
         "sh",
         "-c",
-        r#"printf '%s:%s:%s' "$DEVMESH_SESSION_ID" "$HOST" "$PORT" > env.txt; exec sleep 60"#,
+        r#"printf '%s:%s:%s' "$SWARMPORT_SESSION_ID" "$HOST" "$PORT" > env.txt; exec sleep 60"#,
     ];
     let pa = wa(&start_args).unwrap()["processes"][0].clone();
     assert!(wb(&["stop", "api"]).is_err());
@@ -532,7 +532,7 @@ mod mcp {
                 next: 0,
             };
             let init=client.request("initialize",json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"integration","version":"1"}}));
-            assert_eq!(init["result"]["serverInfo"]["name"], "devmesh");
+            assert_eq!(init["result"]["serverInfo"]["name"], "swarmport");
             client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
             client
         }

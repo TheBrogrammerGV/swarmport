@@ -1,31 +1,43 @@
-# Modiegi DevMesh
+# SwarmPort
 
-DevMesh lets you and your coding agents run several versions of the same app side by side on one machine.
+**Swarm the code. Keep your ports clean.**
 
-## Why DevMesh?
+SwarmPort lets you and your coding agents run several versions of the same app side by side on one machine.
+
+## Why SwarmPort?
 
 You give five coding agents five Git worktrees. In the spirit of xQc’s vibe coding streams, chat, we’re **SWARMING IT**.
 
 Unfortunately, *it* is `localhost:3000`.
 
-Git worktrees keep code changes separate. DevMesh does the same for the services you run. You can test a checkout fix while an agent rewrites the cart. Both sessions can call their own backend `api` and share one inventory service. You know which version answered each request, and you only have to start inventory once.
+Git worktrees keep code changes separate. SwarmPort does the same for the services you run. You can test a checkout fix while an agent rewrites the cart. Both sessions can call their own backend `api` and share one inventory service. You know which version answered each request, and you only have to start inventory once.
 
-When you finish testing, end your session. DevMesh stops the processes it started for you and leaves the agent’s session running. No hunting for stray PIDs or asking which terminal you can safely close.
+When you finish testing, end your session. SwarmPort stops the processes it started for you and leaves the agent’s session running. No hunting for stray PIDs or asking which terminal you can safely close.
 
-DevMesh is a local Rust runtime for macOS and Linux. You can use it from the CLI or through an MCP client.
+SwarmPort is a local Rust runtime for macOS and Linux. You can use it from the CLI or through an MCP client.
 
 ## Try it
 
-In one terminal, run `cargo run -p devmesh -- daemon`. In another terminal in the same workspace, run
+SwarmPort is an early development build for macOS and Linux. Install Git and [rustup](https://rustup.rs/), then clone the repository. The toolchain file selects Rust 1.101.0.
 
 ```sh
-cargo run -p devmesh -- status
-cargo run -p devmesh -- status --json
+git clone https://github.com/TheBrogrammerGV/swarmport.git
+cd swarmport
+cargo build --workspace --locked
+```
+
+Run only trusted code. All processes running as your user can use the control socket to launch commands. See the [security policy](SECURITY.md) and [migration guide](docs/migration.md).
+
+In one terminal, run `cargo run -p swarmport -- daemon`. In another terminal in the same workspace, run
+
+```sh
+cargo run -p swarmport -- status
+cargo run -p swarmport -- status --json
 ```
 
 Stop the daemon with Ctrl+C or SIGTERM. It drains active requests and removes its socket. A hard kill can leave a stale socket. Verify the daemon has exited before removing that file and restarting.
 
-The default socket is `~/.devmesh/control.sock`. Set `DEVMESH_SOCKET` in both terminals or pass `--socket PATH` to each command. The daemon can create the final directory. Existing socket directories must be private (0700) and owned by the current user.
+The default socket is `~/.swarmport/control.sock`. Set `SWARMPORT_SOCKET` in both terminals or pass `--socket PATH` to each command. The daemon can create the final directory. Existing socket directories must be private (0700) and owned by the current user.
 
 ## Manage sessions
 
@@ -68,7 +80,7 @@ With an HTTP app listening on 127.0.0.1:8000, run the following in another termi
 cargo run -- session create demo
 cargo run -- service --session 1 register api 127.0.0.1:8000
 token=$(cargo run --quiet -- token 1)
-printf 'X-DevMesh-Token: %s\n' "$token" | curl -H @- -H 'X-DevMesh-Service: api' http://127.0.0.1:9000/
+printf 'X-SwarmPort-Token: %s\n' "$token" | curl -H @- -H 'X-SwarmPort-Service: api' http://127.0.0.1:9000/
 unset token
 ```
 
@@ -76,7 +88,7 @@ Each `token` command replaces the previous credential for that session. Keep it 
 
 ## Run a process in an existing worktree
 
-With the daemon running, create a session and substitute its ID for 1. Run these commands from a Git checkout. DevMesh uses the checkout root even if you bind a subdirectory.
+With the daemon running, create a session and substitute its ID for 1. Run these commands from a Git checkout. SwarmPort uses the checkout root even if you bind a subdirectory.
 
 ```sh
 cargo run -- session create worker
@@ -91,17 +103,17 @@ For an HTTP app that reads `HOST` and `PORT`, use `workspace --session 1 start a
 
 Check `workspace --session 1 list` for the last outcome of up to 16 completed commands. An exit code of 0 means success. A signal or an explicit stop is reported separately. Starting the same name again clears the previous result.
 
-Only start trusted foreground commands. They run with your user permissions and can modify the worktree. DevMesh passes arguments directly, discards standard output and error, and never checks out branches or deletes worktrees. A persistent session remembers its binding across daemon restarts. Processes are never automatically restarted.
+Only start trusted foreground commands. They run with your user permissions and can modify the worktree. SwarmPort passes arguments directly, discards standard output and error, and never checks out branches or deletes worktrees. A persistent session remembers its binding across daemon restarts. Processes are never automatically restarted.
 
 ## Connect an MCP client
 
-Build with `cargo build --locked`, then start `target/debug/devmesh daemon` in one terminal. Configure your MCP client to launch the adapter over stdio. Replace the example path with the absolute path to your binary.
+Build with `cargo build --locked`, then start `target/debug/swarmport daemon` in one terminal. Configure your MCP client to launch the adapter over stdio. Replace the example path with the absolute path to your binary.
 
 ```json
 {
   "mcpServers": {
-    "devmesh": {
-      "command": "/absolute/path/to/devmesh/target/debug/devmesh",
+    "swarmport": {
+      "command": "/absolute/path/to/swarmport/target/debug/swarmport",
       "args": ["mcp"]
     }
   }
@@ -112,24 +124,24 @@ Give each agent its own adapter process. If the daemon uses a custom socket, pas
 
 Try this prompt in the client.
 
-> Create a DevMesh session named review with a 600-second lease. Register api at 127.0.0.1:8100, inspect the session and explain the api route. Release the session when finished.
+> Create a SwarmPort session named review with a 600-second lease. Register api at 127.0.0.1:8100, inspect the session and explain the api route. Release the session when finished.
 
 The adapter can register an endpoint without starting the application. For live traffic, the operator must enable the proxy and issue a credential with the CLI. An explanation of `proxy_disabled` or `no_credential` identifies which step is missing. Tool responses omit credentials.
 
 Release sessions explicitly. Disconnecting leaves an owned session alive until its lease expires. Read-only access applies to the adapter's tools. A client with independent shell access as the daemon user can still invoke the CLI.
 
-Run `cargo test --locked -p devmesh --test control mcp::` to exercise the stdio protocol and five concurrent client routes.
+Run `cargo test --locked -p swarmport --test control mcp::` to exercise the stdio protocol and five concurrent client routes.
 
-## Run DevMesh on its own code
+## Run SwarmPort on its own code
 
 From a trusted checkout with Python 3.9+, Git and the Codex CLI on your PATH, run
 
 ```sh
-cargo build --locked --release -p devmesh
+cargo build --locked --release -p swarmport
 python3 scripts/dogfood.py
 ```
 
-This uses the installed Codex app-server as an MCP client. It creates five temporary Git worktrees from HEAD and assigns each one a DevMesh crate. Each session launches `cargo test` under the same process name, `tests`. Codex checks the PID and exit code for each command. A read-only connection verifies a deliberately failed rerun, then the harness checks that releasing one session leaves the other four intact.
+This uses the installed Codex app-server as an MCP client. It creates five temporary Git worktrees from HEAD and assigns each one a SwarmPort crate. Each session launches `cargo test` under the same process name, `tests`. Codex checks the PID and exit code for each command. A read-only connection verifies a deliberately failed rerun, then the harness checks that releasing one session leaves the other four intact.
 
 Use `--include-changes` to apply tracked changes under `crates/` and in the root Cargo files to each copy. Untracked files are excluded. The script uses a temporary local clone, a private daemon, an isolated Codex home and a shared scratch Cargo target. Cargo can serialize builds on its target lock. Tests run offline with cached dependencies. The script sends no model prompts and makes no changes to your normal Codex configuration. The installed app-server may attempt background network connections.
 
@@ -144,9 +156,9 @@ sh scripts/package.sh
 python3 benches/workflows.py > target/workflows.json
 ```
 
-See the [benchmark method and local sample](docs/benchmarks/README.md) and [private release checklist](docs/release.md). No release is published by these commands.
+See the [benchmark method and local sample](docs/benchmarks/README.md) and [release checklist](docs/release.md). No release is published by these commands.
 
-## Getting started
+## Development checks
 
 Install rustup. The first Cargo command installs Rust 1.101.0, rustfmt and Clippy from `rust-toolchain.toml`. GitHub Actions runs these checks on Linux and macOS for pull requests and pushes to main.
 
@@ -157,12 +169,16 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-## Planned crate responsibilities
+## Workspace crates
 
-- `devmesh` assembles the executable and dispatches CLI and daemon commands.
-- `devmesh-domain` defines sessions, services and ownership rules.
-- `devmesh-protocol` defines versioned control messages.
-- `devmesh-net` handles proxy traffic and route lookup.
-- `devmesh-runtime` coordinates state, persistence and supervised processes.
+- `swarmport` assembles the executable and dispatches CLI and daemon commands.
+- `swarmport-domain` defines sessions, services and ownership rules.
+- `swarmport-protocol` defines versioned control messages.
+- `swarmport-net` handles proxy traffic and route lookup.
+- `swarmport-runtime` coordinates state, persistence and supervised processes.
 
 See the [product requirements](docs/product/PRD.md) and [architecture decisions](docs/architecture/TAD.md).
+
+## License
+
+SwarmPort by Modiegi is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). See [Contributing](CONTRIBUTING.md) to get involved.

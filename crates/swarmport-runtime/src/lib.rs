@@ -1,20 +1,17 @@
 //! Same-user HTTP/1 control plane over Unix domain sockets.
 mod workspace;
-use devmesh_protocol::{WORKSPACE_PATH, WorkspaceReply, WorkspaceRequest};
+use swarmport_protocol::{WORKSPACE_PATH, WorkspaceReply, WorkspaceRequest};
 mod diagnostics;
-use devmesh_protocol::{DIAGNOSTICS_PATH, Diagnostics};
+use swarmport_protocol::{DIAGNOSTICS_PATH, Diagnostics};
 mod routing;
-use devmesh_protocol::{EXPLAIN_PATH, ExplainRequest, RouteExplanation};
+use swarmport_protocol::{EXPLAIN_PATH, ExplainRequest, RouteExplanation};
 mod services;
-use devmesh_protocol::{TOKEN_PATH, TokenReply, TokenRequest};
 use std::net::SocketAddr;
+use swarmport_protocol::{TOKEN_PATH, TokenReply, TokenRequest};
 use tokio::net::TcpListener;
 mod sessions;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use devmesh_protocol::{API_VERSION, STATUS_PATH, Status};
-use devmesh_protocol::{SERVICE_PATH, ServiceCommand, ServiceReply};
-use devmesh_protocol::{SESSION_PATH, SessionCommand, SessionReply};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request, Response, StatusCode, client, server, service::service_fn};
 use hyper_util::rt::TokioIo;
@@ -27,6 +24,9 @@ use std::{
     path::Path,
     time::Duration,
 };
+use swarmport_protocol::{API_VERSION, STATUS_PATH, Status};
+use swarmport_protocol::{SERVICE_PATH, ServiceCommand, ServiceReply};
+use swarmport_protocol::{SESSION_PATH, SessionCommand, SessionReply};
 use tokio::{
     net::{UnixListener, UnixStream},
     signal::unix::{SignalKind, signal},
@@ -185,7 +185,7 @@ async fn handle(
             let cmd: ServiceCommand =
                 serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
             let session_id = cmd.session_id;
-            use devmesh_protocol::ServiceAction;
+            use swarmport_protocol::ServiceAction;
             let mutation = !matches!(
                 cmd.command,
                 ServiceAction::List | ServiceAction::Resolve { .. }
@@ -246,7 +246,7 @@ pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
     };
     let proxy = tcp.as_ref().map(TcpListener::local_addr).transpose()?;
     let mut traffic = JoinSet::new();
-    let (sender, routes) = tokio::sync::watch::channel(devmesh_net::Snapshot::default());
+    let (sender, routes) = tokio::sync::watch::channel(swarmport_net::Snapshot::default());
     check_directory(path, true)?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -263,12 +263,12 @@ pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
         db.routes = Some(sender);
         db.publish()
             .map_err(|_| anyhow::anyhow!("cannot load routing table"))?;
-        eprintln!("DevMesh proxy on {address}");
+        eprintln!("SwarmPort proxy on {address}");
     }
     let stats = db.telemetry.proxy.clone();
     let store = Arc::new(Mutex::new(db));
     let mut sweep = tokio::time::interval(Duration::from_secs(1));
-    eprintln!("DevMesh listening on {}", path.display());
+    eprintln!("SwarmPort listening on {}", path.display());
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -281,7 +281,7 @@ pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
             Some(_) = traffic.join_next()=>{},
             accepted=async {tcp.as_ref().expect("enabled proxy").accept().await}, if tcp.is_some() && traffic.len()<128=>{
                 let (stream,_)=accepted?;
-                traffic.spawn(devmesh_net::serve_connection(stream,routes.clone(),stats.clone()));
+                traffic.spawn(swarmport_net::serve_connection(stream,routes.clone(),stats.clone()));
             }
             Some(_) = connections.join_next() => {},
             accepted = listener.accept(), if connections.len() < 64 => {
@@ -411,7 +411,7 @@ async fn request(path: &Path, mut req: Request<Full<Bytes>>) -> Result<Bytes> {
     timeout(DEADLINE, async {
         let stream = UnixStream::connect(path)
             .await
-            .context("cannot connect. Is devmesh daemon running?")?;
+            .context("cannot connect. Is swarmport daemon running?")?;
         ensure!(
             stream.peer_cred()?.uid() == uid(),
             "unexpected daemon owner"

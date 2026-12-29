@@ -1,6 +1,6 @@
 use crate::sessions::{Error, Store, now};
-use devmesh_net::{Grant, Routes, Snapshot};
-use devmesh_protocol::TokenRequest;
+use swarmport_net::{Grant, Routes, Snapshot};
+use swarmport_protocol::TokenRequest;
 
 impl Store {
     // Called under the control mutation lock. On failure withdraw all routes
@@ -89,17 +89,17 @@ impl Store {
 impl Store {
     pub fn explain(
         &self,
-        req: devmesh_protocol::ExplainRequest,
-    ) -> Result<devmesh_protocol::RouteExplanation, Error> {
+        req: swarmport_protocol::ExplainRequest,
+    ) -> Result<swarmport_protocol::RouteExplanation, Error> {
         let id = req.session_id;
         if !self.active(id)? {
             return Err(Error::Missing);
         }
-        if !devmesh_domain::valid_name(&req.name) {
+        if !swarmport_domain::valid_name(&req.name) {
             return Err(Error::InvalidService);
         }
-        let mut reply = devmesh_protocol::RouteExplanation {
-            api_version: devmesh_protocol::API_VERSION,
+        let mut reply = swarmport_protocol::RouteExplanation {
+            api_version: swarmport_protocol::API_VERSION,
             session_id: id,
             name: req.name,
             revision: None,

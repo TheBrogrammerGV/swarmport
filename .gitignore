@@ -3,4 +3,7 @@
 .env
 .env.*
 !.env.example
-/DevMesh-repo-bootstrap.zip
+/*-repo-bootstrap.zip
+/.swarmport/
+*.sock.sqlite3*
+__pycache__/

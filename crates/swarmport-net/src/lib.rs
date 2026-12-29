@@ -1,6 +1,5 @@
 //! Loopback HTTP/1 proxy. Route lookup never calls the control database.
 use bytes::Bytes;
-use devmesh_protocol::ProxyStats;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, body::Incoming, client, server,
@@ -17,6 +16,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+use swarmport_protocol::ProxyStats;
 use tokio::{net::TcpStream, sync::watch, time::timeout};
 
 #[derive(Default)]
@@ -94,9 +94,9 @@ fn strip(headers: &mut HeaderMap) {
         "trailer",
         "transfer-encoding",
         "upgrade",
-        "x-devmesh-token",
-        "x-devmesh-service",
-        "x-devmesh-revision",
+        "x-swarmport-token",
+        "x-swarmport-service",
+        "x-swarmport-revision",
     ] {
         headers.remove(name);
     }
@@ -120,8 +120,8 @@ async fn forward(
     {
         return Err(Code::BAD_REQUEST);
     }
-    let token = single(req.headers(), "x-devmesh-token").ok_or(Code::UNAUTHORIZED)?;
-    let name = single(req.headers(), "x-devmesh-service").ok_or(Code::BAD_REQUEST)?;
+    let token = single(req.headers(), "x-swarmport-token").ok_or(Code::UNAUTHORIZED)?;
+    let name = single(req.headers(), "x-swarmport-service").ok_or(Code::BAD_REQUEST)?;
     let (address, revision) = {
         let snapshot = routes.borrow();
         let now = SystemTime::now()
@@ -161,7 +161,9 @@ async fn forward(
         "cache-control",
         hyper::header::HeaderValue::from_static("no-store"),
     );
-    parts.headers.insert("x-devmesh-revision", revision.into());
+    parts
+        .headers
+        .insert("x-swarmport-revision", revision.into());
     let bytes = Limited::new(body, MAX_BODY)
         .collect()
         .await

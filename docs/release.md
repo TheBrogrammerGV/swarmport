@@ -1,6 +1,6 @@
-# DevMesh private release checklist
+# SwarmPort release checklist
 
-The native archive is an unsigned development build. Extract it and run `./devmesh --help`. The source checkout is required for the Cargo commands and benchmark scripts in the README.
+The native archive is an unsigned development build. Extract it and run `./swarmport --help`. The source checkout is required for the Cargo commands and benchmark scripts in the README.
 
 ## Verify a candidate
 
@@ -8,7 +8,7 @@ The native archive is an unsigned development build. Extract it and run `./devme
 2. Run `sh scripts/package.sh` from the source checkout on each native host. It builds with the lockfile, extracts the archive, smoke-tests the CLI and verifies its SHA-256 digest. The archive and checksum stay in `target/dist`. To verify again, run `shasum -a 256 -c *.sha256` inside that directory.
 3. Run `python3 benches/workflows.py` and retain the JSON output with the revision. Repeat on an idle host before drawing performance conclusions. Investigate routing, denial or cleanup failures before shipping.
 4. Exercise one real coding-agent client against a temporary checkout. Check MCP discovery, read-only restrictions, session cleanup and compatibility with that client's protocol version.
-5. Review dependency advisories and redistribution terms, decide project licensing, and confirm signing and macOS notarization requirements before distribution. Packaging does not authorize publishing.
+5. Review dependency advisories and redistribution terms, include the AGPL-3.0-only license and matching source, and confirm signing and macOS notarization requirements before distribution. Packaging does not authorize publishing.
 
 ## Operational boundaries
 

@@ -43,7 +43,7 @@ def wait_for(probe):
 
 
 def get(address, token=None, name="api"):
-    headers = {"X-DevMesh-Token": token, "X-DevMesh-Service": name} if token else {}
+    headers = {"X-SwarmPort-Token": token, "X-SwarmPort-Service": name} if token else {}
     with contextlib.closing(http.client.HTTPConnection(address, timeout=5)) as conn:
         conn.request("GET", "/", headers=headers)
         reply = conn.getresponse()
@@ -84,7 +84,7 @@ def mcp_client(cmd, stack, pids):
         return reply["result"]
 
     send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                        "clientInfo": {"name": "devmesh-bench", "version": "1"}})
+                        "clientInfo": {"name": "swarmport-bench", "version": "1"}})
     send("notifications/initialized", {}, True)
 
     def tool(name, /, **arguments):
@@ -216,7 +216,7 @@ def scenario(binary, mode, shared, rounds):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", default="target/release/devmesh")
+    parser.add_argument("--binary", default="target/release/swarmport")
     parser.add_argument("--rounds", type=int, default=100)
     args = parser.parse_args()
     check(args.rounds > 0, "rounds must be positive")

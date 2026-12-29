@@ -1,8 +1,5 @@
 //! Existing Git worktrees and daemon-owned foreground process groups.
 use crate::sessions::{Error, Store, now};
-use devmesh_protocol::{
-    API_VERSION, CompletedProcess, ProcessInfo, WorkspaceAction, WorkspaceReply, WorkspaceRequest,
-};
 use rusqlite::{OptionalExtension, params};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::{
@@ -11,6 +8,9 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
+};
+use swarmport_protocol::{
+    API_VERSION, CompletedProcess, ProcessInfo, WorkspaceAction, WorkspaceReply, WorkspaceRequest,
 };
 
 pub(super) struct Managed {
@@ -182,7 +182,7 @@ impl Store {
                 if worktree(path)? != path {
                     return Err(Error::BadTree);
                 }
-                if !devmesh_domain::valid_name(&name) || argv.is_empty() {
+                if !swarmport_domain::valid_name(&name) || argv.is_empty() {
                     return Err(Error::BadCommand);
                 }
                 if self
@@ -204,7 +204,7 @@ impl Store {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .env_clear()
-                    .env("DEVMESH_SESSION_ID", id.to_string());
+                    .env("SWARMPORT_SESSION_ID", id.to_string());
                 for key in ["PATH", "HOME", "LANG", "TMPDIR", "USER"] {
                     if let Some(val) = std::env::var_os(key) {
                         command.env(key, val);
@@ -212,7 +212,7 @@ impl Store {
                 }
                 let tx = self.db.transaction()?;
                 let address = if http {
-                    let (count,used):(usize,bool)=tx.query_row("SELECT count(*),coalesce(max(name=?2),0) FROM registry WHERE session_id=?1",params![id,name],|r|Ok((r.get(0)?,r.get(1)?)))?;
+                    let (count,used):(i64,bool)=tx.query_row("SELECT count(*),coalesce(max(name=?2),0) FROM registry WHERE session_id=?1",params![id,name],|r|Ok((r.get(0)?,r.get(1)?)))?;
                     if used {
                         return Err(Error::Conflict);
                     }

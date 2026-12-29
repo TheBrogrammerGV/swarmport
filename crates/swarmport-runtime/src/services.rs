@@ -1,8 +1,8 @@
 use crate::sessions::{Error, Store, now};
-use devmesh_domain::{valid_endpoint, valid_name};
-use devmesh_protocol::{Service, ServiceAction, ServiceCommand};
 use rusqlite::{Transaction, params};
 use std::collections::HashSet;
+use swarmport_domain::{valid_endpoint, valid_name};
+use swarmport_protocol::{Service, ServiceAction, ServiceCommand};
 
 fn managed(tx: &Transaction<'_>, id: i64, name: &str) -> Result<bool, Error> {
     Ok(tx.query_row(
@@ -99,8 +99,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use devmesh_protocol::SessionCommand;
     use std::path::Path;
+    use swarmport_protocol::SessionCommand;
 
     #[test]
     fn expired_sessions_are_inaccessible_before_sweep_and_cascade_afterward() {

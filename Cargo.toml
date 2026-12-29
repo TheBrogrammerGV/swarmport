@@ -2,9 +2,13 @@
 resolver = "3"
 
 members = [
-    "crates/devmesh",
-    "crates/devmesh-domain",
-    "crates/devmesh-protocol",
-    "crates/devmesh-net",
-    "crates/devmesh-runtime",
+    "crates/swarmport",
+    "crates/swarmport-domain",
+    "crates/swarmport-protocol",
+    "crates/swarmport-net",
+    "crates/swarmport-runtime",
 ]
+
+[workspace.package]
+license = "AGPL-3.0-only"
+repository = "https://github.com/TheBrogrammerGV/swarmport"

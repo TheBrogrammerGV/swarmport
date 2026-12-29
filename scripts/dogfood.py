@@ -1,4 +1,4 @@
-"""Exercise a DevMesh checkout using real Codex MCP connections, without model turns."""
+"""Exercise a SwarmPort checkout using real Codex MCP connections, without model turns."""
 import argparse
 from contextlib import ExitStack
 import json
@@ -38,7 +38,7 @@ class Codex:
         home.mkdir(mode=0o700)
         self.responses = queue.Queue()
         self.serial = 0
-        config = '[mcp_servers.devmesh]\ncommand = ' + json.dumps(str(binary))
+        config = '[mcp_servers.swarmport]\ncommand = ' + json.dumps(str(binary))
         args = ["--socket", str(socket), "mcp"]
         if observer:
             args.extend(["--session", str(observer)])
@@ -50,7 +50,7 @@ class Codex:
                               stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         stack.callback(stop, self.child)
         threading.Thread(target=self.read, daemon=True).start()
-        self.rpc("initialize", {"clientInfo": {"name": "devmesh_test", "version": "1"},
+        self.rpc("initialize", {"clientInfo": {"name": "swarmport_test", "version": "1"},
                                 "capabilities": {"experimentalApi": True}})
         self.rpc("initialized", {}, notify=True)
 
@@ -81,12 +81,12 @@ class Codex:
 
     def connect(self, tree):
         thread = self.rpc("thread/start", {"cwd": str(tree), "ephemeral": True})["thread"]["id"]
-        inventory = self.rpc("mcpServerStatus/list", {"threadId": thread, "serverName": "devmesh"})
-        tools = next((entry["tools"] for entry in inventory["data"] if entry["name"] == "devmesh"), {})
-        require("inspect_session" in tools, "Codex did not discover DevMesh tools")
+        inventory = self.rpc("mcpServerStatus/list", {"threadId": thread, "serverName": "swarmport"})
+        tools = next((entry["tools"] for entry in inventory["data"] if entry["name"] == "swarmport"), {})
+        require("inspect_session" in tools, "Codex did not discover SwarmPort tools")
 
         def call(tool, **arguments):
-            reply = self.rpc("mcpServer/tool/call", {"threadId": thread, "server": "devmesh",
+            reply = self.rpc("mcpServer/tool/call", {"threadId": thread, "server": "swarmport",
                                                      "tool": tool, "arguments": arguments})
             require(not reply.get("isError"), f"{tool}: {reply.get('structuredContent')}")
             return reply["structuredContent"]
@@ -94,7 +94,7 @@ class Codex:
 
 
 def run(binary, include_changes):
-    checks = ["devmesh-domain", "devmesh-protocol", "devmesh-net", "devmesh-runtime", "devmesh"]
+    checks = ["swarmport-domain", "swarmport-protocol", "swarmport-net", "swarmport-runtime", "swarmport"]
     revision = sp.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     print(f"Testing {revision} in five detached worktrees", flush=True)
     with tempfile.TemporaryDirectory(dir="/tmp") as directory, ExitStack() as stack:
@@ -188,7 +188,7 @@ def run(binary, include_changes):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "target/release/devmesh")
+    parser.add_argument("--binary", type=Path, default=ROOT / "target/release/swarmport")
     parser.add_argument("--include-changes", action="store_true",
                         help="Apply tracked crate and Cargo changes to each temporary worktree")
     options = parser.parse_args()

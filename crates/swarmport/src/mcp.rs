@@ -1,9 +1,4 @@
 //! One stdio connection owns at most one lease or observes one operator-selected session.
-use devmesh_protocol::{
-    ExplainRequest, Service, ServiceAction, ServiceCommand, SessionCommand, WorkspaceAction,
-    WorkspaceRequest,
-};
-use devmesh_runtime as runtime;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -14,6 +9,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 use std::path::PathBuf;
+use swarmport_protocol::{
+    ExplainRequest, Service, ServiceAction, ServiceCommand, SessionCommand, WorkspaceAction,
+    WorkspaceRequest,
+};
+use swarmport_runtime as runtime;
 use tokio::sync::Mutex;
 
 #[derive(Deserialize, JsonSchema)]
@@ -224,7 +224,7 @@ impl Adapter {
 impl ServerHandler for Adapter {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("devmesh", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("swarmport", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "All tools are scoped to this connection. Release owned sessions when done.",
             )

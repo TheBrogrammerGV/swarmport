@@ -1,16 +1,16 @@
-use devmesh_domain::{deadline, valid_name};
-use devmesh_protocol::{Session, SessionCommand};
 use rusqlite::{Connection, params};
 use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+use swarmport_domain::{deadline, valid_name};
+use swarmport_protocol::{Session, SessionCommand};
 
 pub struct Store {
     pub(super) telemetry: crate::diagnostics::Telemetry,
     pub(super) children: Vec<crate::workspace::Managed>,
     pub(super) db: Connection,
-    pub(super) routes: Option<tokio::sync::watch::Sender<devmesh_net::Snapshot>>,
+    pub(super) routes: Option<tokio::sync::watch::Sender<swarmport_net::Snapshot>>,
 }
 
 #[derive(Debug)]

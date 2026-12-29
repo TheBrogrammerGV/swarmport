@@ -1,0 +1,83 @@
+{
+  "platform": "macOS-27.2-arm64-arm-64bit",
+  "python": "3.9.6",
+  "version": "swarmport 0.1.0",
+  "results": [
+    {
+      "mode": "cli",
+      "shared": false,
+      "startup_ms": 3830.87,
+      "processes": 11,
+      "requests_per_path": 500,
+      "direct": {
+        "p50_us": 474.125,
+        "p95_us": 802.542,
+        "cpu_seconds": 0.05,
+        "rss_kib": 169664
+      },
+      "proxy": {
+        "p50_us": 574.584,
+        "p95_us": 873.208,
+        "cpu_seconds": 0.08,
+        "rss_kib": 169664
+      }
+    },
+    {
+      "mode": "cli",
+      "shared": true,
+      "startup_ms": 2531.39,
+      "processes": 7,
+      "requests_per_path": 500,
+      "direct": {
+        "p50_us": 540.833,
+        "p95_us": 951.334,
+        "cpu_seconds": 0.06,
+        "rss_kib": 105440
+      },
+      "proxy": {
+        "p50_us": 715.541,
+        "p95_us": 1192.041,
+        "cpu_seconds": 0.11,
+        "rss_kib": 105472
+      }
+    },
+    {
+      "mode": "mcp",
+      "shared": false,
+      "startup_ms": 4794.32,
+      "processes": 16,
+      "requests_per_path": 500,
+      "direct": {
+        "p50_us": 395.083,
+        "p95_us": 630.708,
+        "cpu_seconds": 0.05,
+        "rss_kib": 197552
+      },
+      "proxy": {
+        "p50_us": 484.958,
+        "p95_us": 734.0,
+        "cpu_seconds": 0.05,
+        "rss_kib": 197552
+      }
+    },
+    {
+      "mode": "mcp",
+      "shared": true,
+      "startup_ms": 369.49,
+      "processes": 12,
+      "requests_per_path": 500,
+      "direct": {
+        "p50_us": 407.916,
+        "p95_us": 629.5,
+        "cpu_seconds": 0.0,
+        "rss_kib": 132592
+      },
+      "proxy": {
+        "p50_us": 487.125,
+        "p95_us": 731.917,
+        "cpu_seconds": 0.08,
+        "rss_kib": 132592
+      }
+    }
+  ]
+}

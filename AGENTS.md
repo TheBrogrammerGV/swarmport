@@ -1,4 +1,4 @@
-# Working on DevMesh
+# Working on SwarmPort
 
 Read README.md and the relevant decisions in docs/architecture before changing behavior. Keep domain rules independent of transport and storage. Use the same control API for CLI and MCP actions.
 

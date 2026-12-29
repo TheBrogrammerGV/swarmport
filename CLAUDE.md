@@ -1,3 +1,3 @@
-# DevMesh engineering instructions
+# SwarmPort engineering instructions
 
 @AGENTS.md

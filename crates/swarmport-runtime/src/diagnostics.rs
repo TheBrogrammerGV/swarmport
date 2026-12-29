@@ -1,9 +1,9 @@
 use crate::sessions::{Error, Store, now};
-use devmesh_protocol::{API_VERSION, Diagnostics, ProxyStats, SessionEvent};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+use swarmport_protocol::{API_VERSION, Diagnostics, ProxyStats, SessionEvent};
 
 pub struct Telemetry {
     start: Instant,
@@ -37,7 +37,7 @@ impl Telemetry {
 
 impl Store {
     pub fn diagnostics(&self) -> Result<Diagnostics, Error> {
-        let (sessions, services) = self.db.query_row(
+        let (sessions, services): (u32, u32) = self.db.query_row(
             "SELECT count(DISTINCT s.id),count(r.name) FROM sessions s
              LEFT JOIN registry r ON s.id=r.session_id
              WHERE s.expires_at IS NULL OR s.expires_at>?1",
@@ -59,8 +59,8 @@ impl Store {
             api_version: API_VERSION,
             uptime_ms: self.telemetry.start.elapsed().as_millis() as u64,
             revision: self.routes.as_ref().map(|r| r.borrow().revision),
-            sessions,
-            services,
+            sessions: sessions.into(),
+            services: services.into(),
             processes: self.children.len(),
             proxy: self
                 .telemetry
@@ -76,8 +76,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use devmesh_protocol::SessionCommand;
     use std::path::Path;
+    use swarmport_protocol::SessionCommand;
 
     #[test]
     fn events_are_bounded_and_track_expiry() {

@@ -1,4 +1,4 @@
-# DevMesh technical architecture
+# SwarmPort technical architecture
 
 Summary reconstructed from the v1.0 review. The decisions below describe the intended runtime.
 
@@ -27,7 +27,7 @@ The CLI and daemon verify the peer's effective UID using Unix socket credentials
 
 `GET /v1/status` returns HTTP 200 with JSON containing numeric `api_version` (1), string `daemon_version` and numeric `pid`. The CLI rejects incompatible versions. The daemon returns 403 for an unverified peer, 404 for unknown paths and 405 for unsupported methods on the status path.
 
-The server accepts up to 64 concurrent connections, with one request per connection and a five-second deadline. The client limits response bodies to 16 KiB. Run `cargo test -p devmesh --test control` to exercise the executable against a temporary socket.
+The server accepts up to 64 concurrent connections, with one request per connection and a five-second deadline. The client limits response bodies to 16 KiB. Run `cargo test -p swarmport --test control` to exercise the executable against a temporary socket.
 
 ## M2 session API
 
@@ -67,7 +67,7 @@ Registration conflicts and capacity violations return 409. Invalid entries retur
 
 The optional loopback listener is separate from the Unix socket. Status reports the bound proxy address or null. An authenticated control client can send `POST /v1/token` with `{"session_id":1,"base":2}` to rotate a session's 32-byte random bearer token. The base ID is optional. Any process with control access can issue these grants. Tokens are kept in memory and omitted from status and discovery.
 
-Each HTTP request must provide one `X-DevMesh-Token` and one case-sensitive service name in `X-DevMesh-Service`. The proxy checks the primary lease before resolving a session override or an explicitly granted, active base. Unavailable overrides never trigger fallback. The upstream receives its own Host and the original application Authorization header. The proxy strips routing credentials and hop-by-hop headers. Responses include `X-DevMesh-Revision` and disable caching.
+Each HTTP request must provide one `X-SwarmPort-Token` and one case-sensitive service name in `X-SwarmPort-Service`. The proxy checks the primary lease before resolving a session override or an explicitly granted, active base. Unavailable overrides never trigger fallback. The upstream receives its own Host and the original application Authorization header. The proxy strips routing credentials and hop-by-hop headers. Responses include `X-SwarmPort-Revision` and disable caching.
 
 Control mutations publish a new immutable snapshot under the store lock. Each request selects a destination from one revision before reading the body. In-flight requests retain that destination. Invalid credentials return 401, missing routes 404, upstream failures 502 and forwarding timeouts 504.
 
@@ -78,8 +78,8 @@ M4 supports plain HTTP/1 origin-form requests, one per connection. Bodies are bu
 Send `POST /v1/workspace` over the same-user Unix socket. The request limit is 4 KiB. For example, `{"session_id":1,"command":{"action":"start","name":"api","argv":["./server"],"http":true}}`. Responses include the API version, session ID, canonical worktree path and current process list. Each process reports its name, PID and optional address.
 
 - `bind` takes an absolute `path` and uses Git to find the existing checkout root. Each root belongs to at most one session in the database. A session may bind one root at a time.
-- `start` rechecks the root and launches a foreground executable in a new process group. It receives `DEVMESH_SESSION_ID` and the daemon's PATH, HOME, LANG, TMPDIR and USER when available. Standard streams go to the null device. The daemon permits 64 managed processes in total.
-- With `http` enabled, DevMesh sets HOST to 127.0.0.1 and PORT to a dynamically selected port. A temporary SQLite table supplies process-owned services to discovery and routing. Manual registrations cannot replace them. Port handoff is best effort and has no readiness probe.
+- `start` rechecks the root and launches a foreground executable in a new process group. It receives `SWARMPORT_SESSION_ID` and the daemon's PATH, HOME, LANG, TMPDIR and USER when available. Standard streams go to the null device. The daemon permits 64 managed processes in total.
+- With `http` enabled, SwarmPort sets HOST to 127.0.0.1 and PORT to a dynamically selected port. A temporary SQLite table supplies process-owned services to discovery and routing. Manual registrations cannot replace them. Port handoff is best effort and has no readiness probe.
 - `list` reports live processes. `stop` takes a session-local `name`. Stop, deletion, lease expiry and normal daemon shutdown terminate owned groups with SIGTERM followed by SIGKILL after a short grace period. A one-second sweep detects exited leaders and removes temporary services.
 - `unbind` requires no remaining managed processes. Session deletion cascades to the binding. Neither operation modifies Git.
 
@@ -87,7 +87,7 @@ The daemon retains live child handles and never signals PIDs recovered from disk
 
 ## M6 local MCP adapter
 
-The `devmesh mcp` subcommand uses rmcp over stdio. Each adapter process has one session slot. The adapter supplies the session ID to the same Unix-socket client used by the CLI. A tool call cannot select another session, bind a worktree, launch a command, issue a credential or configure a shared base.
+The `swarmport mcp` subcommand uses rmcp over stdio. Each adapter process has one session slot. The adapter supplies the session ID to the same Unix-socket client used by the CLI. A tool call cannot select another session, bind a worktree, launch a command, issue a credential or configure a shared base.
 
 | Tool | Inputs | Behavior |
 | --- | --- | --- |
@@ -114,7 +114,7 @@ Temporary SQLite triggers record creation, renewal, deletion and expiry in the s
 
 ## M8 supervised command outcomes
 
-Workspace replies retain the live `processes` array and add `completed`. For a normally exited leader, DevMesh records its exit code before reaping the process group. A signal death records the signal number instead. Explicit stops set `stopped` and leave both numbers null. Each entry includes the process name and PID so clients can identify a specific invocation.
+Workspace replies retain the live `processes` array and add `completed`. For a normally exited leader, SwarmPort records its exit code before reaping the process group. A signal death records the signal number instead. Explicit stops set `stopped` and leave both numbers null. Each entry includes the process name and PID so clients can identify a specific invocation.
 
 A temporary SQLite table holds at most 16 distinct completed names per session in recording order, newest first. Successful launches invalidate any previous result for the same name. Unbinding, session removal and daemon restart discard the records. They contain no arguments, environment or command output.
 

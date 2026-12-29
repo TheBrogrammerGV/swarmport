@@ -1,7 +1,9 @@
 [package]
-name = "devmesh-net"
+name = "swarmport-net"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 bytes = "1"
@@ -9,4 +11,4 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["net", "sync", "time", "rt", "macros"] }
-devmesh-protocol = { path = "../devmesh-protocol" }
+swarmport-protocol = { path = "../swarmport-protocol" }

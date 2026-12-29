@@ -1,14 +1,14 @@
 mod mcp;
 use clap::{Parser, Subcommand};
-use devmesh_protocol::{Service, ServiceAction, ServiceCommand, SessionCommand};
-use devmesh_protocol::{WorkspaceAction, WorkspaceRequest};
 use std::{path::PathBuf, process::ExitCode};
+use swarmport_protocol::{Service, ServiceAction, ServiceCommand, SessionCommand};
+use swarmport_protocol::{WorkspaceAction, WorkspaceRequest};
 
 #[derive(Parser)]
-#[command(version, about = "Control the local DevMesh runtime")]
+#[command(version, about = "Control the local SwarmPort runtime")]
 struct Cli {
-    /// Unix socket in a private directory (default ~/.devmesh/control.sock)
-    #[arg(long, global = true, env = "DEVMESH_SOCKET")]
+    /// Unix socket in a private directory (default ~/.swarmport/control.sock)
+    #[arg(long, global = true, env = "SWARMPORT_SOCKET")]
     socket: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
@@ -179,13 +179,13 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     let Some(path) = cli
         .socket
-        .or_else(|| std::env::home_dir().map(|home| home.join(".devmesh/control.sock")))
+        .or_else(|| std::env::home_dir().map(|home| home.join(".swarmport/control.sock")))
     else {
         eprintln!("Cannot locate home directory. Specify --socket.");
         return ExitCode::FAILURE;
     };
     let result = match cli.command {
-        Command::Diagnostics{json}=>devmesh_runtime::diagnostics(&path).await.map(|r|{
+        Command::Diagnostics{json}=>swarmport_runtime::diagnostics(&path).await.map(|r|{
             if json {println!("{}",serde_json::json!(r));return;}
             println!("Uptime {}s   Sessions {}   Services {}   Processes {}",r.uptime_ms/1000,r.sessions,r.services,r.processes);
             if let Some(revision)=r.revision{
@@ -216,7 +216,7 @@ async fn main() -> ExitCode {
                 }
                 WorkspaceOp::Stop { name } => WorkspaceAction::Stop { name },
             };
-            devmesh_runtime::workspace(
+            swarmport_runtime::workspace(
                 &path,
                 WorkspaceRequest {
                     session_id: session,
@@ -266,7 +266,7 @@ async fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            devmesh_runtime::service(
+            swarmport_runtime::service(
                 &path,
                 ServiceCommand {
                     session_id: session,
@@ -290,7 +290,7 @@ async fn main() -> ExitCode {
         }
         Command::Session { action, json } => {
             let deleted = matches!(action, Action::Delete { .. });
-            devmesh_runtime::session(&path, action.into())
+            swarmport_runtime::session(&path, action.into())
                 .await
                 .map(|reply| {
                     if json {
@@ -313,18 +313,18 @@ async fn main() -> ExitCode {
                     }
                 })
         }
-        Command::Daemon { proxy } => devmesh_runtime::serve(&path, proxy).await,
+        Command::Daemon { proxy } => swarmport_runtime::serve(&path, proxy).await,
         Command::Token { session_id, base } => {
-            devmesh_runtime::token(&path, devmesh_protocol::TokenRequest { session_id, base })
+            swarmport_runtime::token(&path, swarmport_protocol::TokenRequest { session_id, base })
                 .await
                 .map(|token| println!("{token}"))
         }
-        Command::Status { json } => devmesh_runtime::status(&path).await.map(|status| {
+        Command::Status { json } => swarmport_runtime::status(&path).await.map(|status| {
             if json {
                 println!("{}", serde_json::json!(status));
             } else {
                 println!(
-                    "DevMesh {} running (PID {}, API v{})",
+                    "SwarmPort {} running (PID {}, API v{})",
                     status.daemon_version, status.pid, status.api_version
                 );
                 if let Some(address) = status.proxy {
@@ -336,7 +336,7 @@ async fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("devmesh: {}: {err:#}", path.display());
+            eprintln!("swarmport: {}: {err:#}", path.display());
             ExitCode::FAILURE
         }
     }
