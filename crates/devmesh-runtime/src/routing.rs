@@ -85,3 +85,43 @@ impl Store {
         Ok(token)
     }
 }
+
+impl Store {
+    pub fn explain(
+        &self,
+        req: devmesh_protocol::ExplainRequest,
+    ) -> Result<devmesh_protocol::RouteExplanation, Error> {
+        let id = req.session_id;
+        if !self.active(id)? {
+            return Err(Error::Missing);
+        }
+        if !devmesh_domain::valid_name(&req.name) {
+            return Err(Error::InvalidService);
+        }
+        let mut reply = devmesh_protocol::RouteExplanation {
+            api_version: devmesh_protocol::API_VERSION,
+            session_id: id,
+            name: req.name,
+            revision: None,
+            decision: "proxy_disabled".into(),
+            address: None,
+        };
+        if let Some(sender) = &self.routes {
+            let snapshot = sender.borrow();
+            reply.revision = Some(snapshot.revision);
+            if let Some(grant) = snapshot.grants.values().find(|g| g.session == id) {
+                match snapshot.resolve(*grant, &reply.name, now()) {
+                    Ok((source, address)) => {
+                        reply.decision = source.into();
+                        reply.address = Some(address);
+                    }
+                    Err(hyper::StatusCode::NOT_FOUND) => reply.decision = "no_route".into(),
+                    _ => return Err(Error::Missing),
+                }
+            } else {
+                reply.decision = "no_credential".into();
+            }
+        }
+        Ok(reply)
+    }
+}

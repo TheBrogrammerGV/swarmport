@@ -2,7 +2,7 @@
 
 A local Rust runtime for routing application traffic across independent development sessions.
 
-**M5 · Worktrees and process supervision.** A local daemon binds Git worktrees to sessions, launches foreground processes and routes HTTP requests on macOS and Linux.
+**M6 · Local MCP integration.** Developers and coding agents can manage isolated service registrations through the CLI and MCP. A local daemon binds Git worktrees to sessions, supervises processes and routes HTTP requests on macOS and Linux.
 
 ## Try it
 
@@ -80,6 +80,33 @@ cargo run -- workspace --session 1 unbind
 For an HTTP app that reads `HOST` and `PORT`, use `workspace --session 1 start api --http -- ./your-server` while bound. This adds a temporary service named `api` for discovery and proxying. The port is released just before launch, so another process could claim it. Registration does not guarantee readiness. Stop the process to remove its registration.
 
 Only start trusted foreground commands. They run with your user permissions and can modify the worktree. DevMesh passes arguments directly, discards standard output and error, and never checks out branches or deletes worktrees. A persistent session remembers its binding across daemon restarts. Processes are never automatically restarted.
+
+## Connect an MCP client
+
+Build with `cargo build --locked`, then start `target/debug/devmesh daemon` in one terminal. Configure your MCP client to launch the adapter over stdio. Replace the example path with the absolute path to your binary.
+
+```json
+{
+  "mcpServers": {
+    "devmesh": {
+      "command": "/absolute/path/to/devmesh/target/debug/devmesh",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Give each agent its own adapter process. If the daemon uses a custom socket, pass the same `--socket` path to the adapter. For read-only access to an existing session, use `["mcp", "--session", "1"]` with the desired ID.
+
+Try this prompt in the client.
+
+> Create a DevMesh session named review with a 600-second lease. Register api at 127.0.0.1:8100, inspect the session and explain the api route. Release the session when finished.
+
+The adapter can register an endpoint without starting the application. For live traffic, the operator must enable the proxy and issue a credential with the CLI. An explanation of `proxy_disabled` or `no_credential` identifies which step is missing. Tool responses omit credentials.
+
+Release sessions explicitly. Disconnecting leaves an owned session alive until its lease expires. Read-only access applies to the adapter's tools. A client with independent shell access as the daemon user can still invoke the CLI.
+
+Run `cargo test --locked -p devmesh --test control mcp::` to exercise the stdio protocol and five concurrent client routes.
 
 ## Getting started
 

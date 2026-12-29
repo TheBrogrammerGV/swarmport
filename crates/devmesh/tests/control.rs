@@ -433,3 +433,186 @@ fn worktree_ownership_and_process_lifecycle() {
     wa(&["unbind"]).unwrap();
     stop(daemon, &path);
 }
+
+mod mcp {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+        sync::mpsc,
+    };
+
+    struct Client {
+        process: Daemon,
+        lines: mpsc::Receiver<String>,
+        next: u32,
+    }
+    impl Client {
+        fn start(path: &Path, args: &[&str]) -> Self {
+            let mut process = Daemon(
+                cli(path)
+                    .arg("mcp")
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            let stdout = process.0.stdout.take().unwrap();
+            let (send, lines) = mpsc::channel();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    if send.send(line.unwrap()).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut client = Self {
+                process,
+                lines,
+                next: 0,
+            };
+            let init=client.request("initialize",json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"integration","version":"1"}}));
+            assert_eq!(init["result"]["serverInfo"]["name"], "devmesh");
+            client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+            client
+        }
+        fn send(&mut self, value: Value) {
+            writeln!(self.process.0.stdin.as_mut().unwrap(), "{value}").unwrap();
+        }
+        fn request(&mut self, method: &str, params: Value) -> Value {
+            self.next += 1;
+            self.send(json!({"jsonrpc":"2.0","id":self.next,"method":method,"params":params}));
+            let line = self.lines.recv_timeout(Duration::from_secs(8)).unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["id"], self.next, "{reply}");
+            reply
+        }
+        fn tool(&mut self, name: &str, args: Value) -> Value {
+            let response = self.request("tools/call", json!({"name":name,"arguments":args}));
+            assert!(response["error"].is_null(), "{response}");
+            response["result"].clone()
+        }
+    }
+
+    #[test]
+    fn scoped_stdio_workflow() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("private/control.sock");
+        let daemon = start_with(&path, &["--proxy", "127.0.0.1:0"]);
+        let mut agent = Client::start(&path, &[]);
+        let tools = agent.request("tools/list", json!({}));
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(agent.tool("list_services", json!({}))["isError"], true);
+        let created = agent.tool("create_session", json!({"name":"worker","ttl":60}));
+        let id = created["structuredContent"]["sessions"][0]["id"]
+            .as_i64()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            agent.tool("create_session", json!({"name":"other"}))["isError"],
+            true
+        );
+        let mut observer = Client::start(&path, &["--session", &id]);
+        let catalog = observer.request("tools/list", json!({}));
+        assert_eq!(catalog["result"]["tools"].as_array().unwrap().len(), 4);
+        let denied = observer.request(
+            "tools/call",
+            json!({"name":"release_session","arguments":{}}),
+        );
+        assert!(!denied["error"].is_null() || denied["result"]["isError"] == true);
+        let route = json!({"name":"api","address":"127.0.0.1:8100"});
+        assert_eq!(
+            agent.tool("register_route", route.clone())["structuredContent"]["services"][0],
+            route
+        );
+        assert_eq!(
+            agent.tool("register_route", route.clone())["structuredContent"]["error"],
+            "name_in_use"
+        );
+        assert_eq!(
+            observer.tool("inspect_session", json!({}))["structuredContent"]["services"][0],
+            route
+        );
+        assert_eq!(
+            observer.tool("operation_status", json!({"name":"api"}))["structuredContent"]["running"],
+            false
+        );
+        assert_eq!(
+            agent.tool("renew_session", json!({"ttl":120}))["structuredContent"]["sessions"][0]["name"],
+            "worker"
+        );
+        let token = cli(&path).args(["token", &id]).output().unwrap();
+        assert!(token.status.success());
+        let explanation = agent.tool("explain_route", json!({"name":"api"}));
+        assert_eq!(
+            explanation["structuredContent"]["decision"], "session",
+            "{explanation}"
+        );
+        assert!(
+            !explanation
+                .to_string()
+                .contains(String::from_utf8(token.stdout).unwrap().trim())
+        );
+        assert_eq!(
+            agent.tool("release_session", json!({}))["structuredContent"]["sessions"][0]["name"],
+            "worker"
+        );
+        assert_eq!(
+            observer.tool("list_services", json!({}))["structuredContent"]["error"],
+            "session_missing_or_expired"
+        );
+        stop(daemon, &path);
+    }
+    #[test]
+    fn five_clients_route_the_same_name_independently() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("private/control.sock");
+        let daemon = start_with(&path, &["--proxy", "127.0.0.1:0"]);
+        let status = cli(&path).args(["status", "--json"]).output().unwrap();
+        let info: Value = serde_json::from_slice(&status.stdout).unwrap();
+        let address = info["proxy"].as_str().unwrap();
+        let mut clients = Vec::new();
+        for label in ["alpha", "bravo", "charlie", "delta", "echo"] {
+            let mut client = Client::start(&path, &[]);
+            let created = client.tool("create_session", json!({"name":label}));
+            let id = created["structuredContent"]["sessions"][0]["id"]
+                .as_i64()
+                .unwrap()
+                .to_string();
+            let (endpoint, server) = upstream(label);
+            let registered =
+                client.tool("register_route", json!({"name":"api","address":endpoint}));
+            assert_eq!(
+                registered["structuredContent"]["services"][0]["address"],
+                endpoint
+            );
+            let out = cli(&path).args(["token", &id]).output().unwrap();
+            assert!(out.status.success());
+            clients.push((
+                client,
+                label,
+                endpoint,
+                server,
+                String::from_utf8(out.stdout).unwrap(),
+            ));
+        }
+        std::thread::scope(|scope| {
+            for (client, label, endpoint, _, token) in &mut clients {
+                scope.spawn(move || {
+                    let route = client.tool("explain_route", json!({"name":"api"}));
+                    assert_eq!(route["structuredContent"]["address"], endpoint.as_str());
+                    let response = proxy_call(address, token.trim(), "api");
+                    assert!(response.starts_with("HTTP/1.1 201") && response.ends_with(*label));
+                });
+            }
+        });
+        for (mut client, _, _, server, _) in clients {
+            server.join().unwrap();
+            assert_ne!(client.tool("release_session", json!({}))["isError"], true);
+        }
+        assert_eq!(session(&path, &["list"]), json!([]));
+        stop(daemon, &path);
+    }
+}

@@ -128,3 +128,22 @@ pub struct WorkspaceReply {
     pub worktree: Option<std::path::PathBuf>,
     pub processes: Vec<ProcessInfo>,
 }
+
+pub const EXPLAIN_PATH: &str = "/v1/explain";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExplainRequest {
+    pub session_id: i64,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RouteExplanation {
+    pub api_version: u32,
+    pub session_id: i64,
+    pub name: String,
+    pub revision: Option<u64>,
+    pub decision: String,
+    pub address: Option<std::net::SocketAddr>,
+}

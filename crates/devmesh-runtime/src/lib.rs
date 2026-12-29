@@ -2,6 +2,7 @@
 mod workspace;
 use devmesh_protocol::{WORKSPACE_PATH, WorkspaceReply, WorkspaceRequest};
 mod routing;
+use devmesh_protocol::{EXPLAIN_PATH, ExplainRequest, RouteExplanation};
 mod services;
 use devmesh_protocol::{TOKEN_PATH, TokenReply, TokenRequest};
 use std::net::SocketAddr;
@@ -123,11 +124,13 @@ async fn handle(
     store: Arc<Mutex<Store>>,
     proxy: Option<SocketAddr>,
 ) -> Response<Full<Bytes>> {
+    let explain_request = req.uri().path() == EXPLAIN_PATH;
     let workspace_request = req.uri().path() == WORKSPACE_PATH;
     let token_request = req.uri().path() == TOKEN_PATH;
     let service_request = req.uri().path() == SERVICE_PATH;
     if !authorized
-        || (!workspace_request
+        || (!explain_request
+            && !workspace_request
             && !token_request
             && !service_request
             && req.uri().path() != SESSION_PATH)
@@ -150,7 +153,10 @@ async fn handle(
     let body = body.to_bytes();
     let result = tokio::task::spawn_blocking(move || {
         let mut store = store.lock().map_err(|_| Error::Storage)?;
-        if workspace_request {
+        if explain_request {
+            let cmd = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
+            Ok(serde_json::json!(store.explain(cmd)?))
+        } else if workspace_request {
             let cmd = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
             Ok(serde_json::json!(store.workspace(cmd)?))
         } else if token_request {
@@ -311,6 +317,32 @@ pub async fn service(path: &Path, command: ServiceCommand) -> Result<ServiceRepl
     Ok(reply)
 }
 
+pub async fn explain(path: &Path, command: ExplainRequest) -> Result<RouteExplanation> {
+    let req = Request::post(EXPLAIN_PATH)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(serde_json::to_vec(&command)?)))?;
+    let reply: RouteExplanation = serde_json::from_slice(&request(path, req).await?)?;
+    ensure!(
+        reply.api_version == API_VERSION
+            && reply.session_id == command.session_id
+            && reply.name == command.name,
+        "unexpected route reply"
+    );
+    Ok(reply)
+}
+
+#[derive(Debug)]
+pub struct ControlError {
+    pub code: String,
+    status: StatusCode,
+}
+impl std::fmt::Display for ControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "daemon returned {}: {}", self.status, self.code)
+    }
+}
+impl std::error::Error for ControlError {}
+
 pub async fn workspace(path: &Path, command: WorkspaceRequest) -> Result<WorkspaceReply> {
     let req = Request::post(WORKSPACE_PATH)
         .header("content-type", "application/json")
@@ -366,11 +398,18 @@ async fn request(path: &Path, mut req: Request<Full<Bytes>>) -> Result<Bytes> {
             .await
             .map_err(anyhow::Error::from_boxed)?
             .to_bytes();
-        ensure!(
-            code == StatusCode::OK,
-            "daemon returned {code}: {}",
-            String::from_utf8_lossy(&bytes)
-        );
+        if code != StatusCode::OK {
+            let body: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let reason = body["error"]
+                .as_str()
+                .filter(|s| s.len() <= 64 && s.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
+                .unwrap_or("control_error");
+            return Err(ControlError {
+                status: code,
+                code: reason.into(),
+            }
+            .into());
+        }
         Ok(bytes)
     })
     .await

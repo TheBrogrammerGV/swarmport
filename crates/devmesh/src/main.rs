@@ -1,3 +1,4 @@
+mod mcp;
 use clap::{Parser, Subcommand};
 use devmesh_protocol::{Service, ServiceAction, ServiceCommand, SessionCommand};
 use devmesh_protocol::{WorkspaceAction, WorkspaceRequest};
@@ -15,6 +16,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve local MCP tools over stdin/stdout
+    Mcp {
+        /// Observe an existing session in read-only mode
+        #[arg(long)]
+        session: Option<i64>,
+    },
     /// Run in the foreground until SIGINT or SIGTERM
     Daemon {
         /// Enable the HTTP proxy on a loopback IP:port (0 chooses a free port)
@@ -173,6 +180,7 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let result = match cli.command {
+        Command::Mcp { session } => mcp::run(path.clone(), session).await,
         Command::Workspace {
             session,
             json,

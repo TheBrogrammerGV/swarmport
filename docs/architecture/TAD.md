@@ -84,3 +84,22 @@ Send `POST /v1/workspace` over the same-user Unix socket. The request limit is 4
 - `unbind` requires no remaining managed processes. Session deletion cascades to the binding. Neither operation modifies Git.
 
 The daemon retains live child handles and never signals PIDs recovered from disk. Forced daemon termination or processes that detach from the group can leave unmanaged children behind. A binding controls the working directory and provides no filesystem sandbox.
+
+## M6 local MCP adapter
+
+The `devmesh mcp` subcommand uses rmcp over stdio. Each adapter process has one session slot. The adapter supplies the session ID to the same Unix-socket client used by the CLI. A tool call cannot select another session, bind a worktree, launch a command, issue a credential or configure a shared base.
+
+| Tool | Inputs | Behavior |
+| --- | --- | --- |
+| create_session | name, optional ttl in seconds | Create one ephemeral session with a default lease of 3600 seconds |
+| inspect_session | none | Read session metadata, worktree, processes and local services |
+| list_services | none | List local registrations |
+| register_route | name, address | Add a loopback registration without replacing existing names |
+| explain_route | name | Read the current proxy decision and revision |
+| renew_session | ttl in seconds | Reset the lease from now |
+| release_session | none | Delete the assigned session and clear the slot, including after an expired-session error |
+| operation_status | name | Report whether a named supervised process is running, without tracking historical jobs |
+
+With `--session ID`, the router exposes only inspect_session, list_services, explain_route and operation_status. The operator selects the ID at startup. Disconnecting does not delete a session. A new adapter cannot acquire write access to an existing session. Tool failures use structured error codes. Diagnostics stay off stdout.
+
+The daemon accepts `POST /v1/explain` with `{"session_id":1,"name":"api"}`. It uses the active grant and the same snapshot resolver as the proxy. Decisions are `proxy_disabled`, `no_credential`, `no_route`, `session` or `base`. Successful lookups include an address. The endpoint never returns the grant token. A decision describes routing at lookup time and does not test upstream health.

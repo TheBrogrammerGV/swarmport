@@ -36,17 +36,31 @@ pub struct Snapshot {
 impl Snapshot {
     fn lookup(&self, token: &str, name: &str, now: i64) -> Result<SocketAddr, StatusCode> {
         let grant = self.grants.get(token).ok_or(StatusCode::UNAUTHORIZED)?;
+        self.resolve(*grant, name, now).map(|(_, addr)| addr)
+    }
+
+    /// Use the same override and fallback rules for forwarding and diagnostics.
+    pub fn resolve(
+        &self,
+        grant: Grant,
+        name: &str,
+        now: i64,
+    ) -> Result<(&'static str, SocketAddr), StatusCode> {
         let active = |id: &i64| {
             self.sessions
                 .get(id)
                 .filter(|r| r.expires_at.is_none_or(|end| end > now))
         };
         let session = active(&grant.session).ok_or(StatusCode::UNAUTHORIZED)?;
-        session
-            .services
-            .get(name)
-            .or_else(|| grant.base.as_ref().and_then(active)?.services.get(name))
-            .copied()
+        if let Some(addr) = session.services.get(name) {
+            return Ok(("session", *addr));
+        }
+        grant
+            .base
+            .as_ref()
+            .and_then(active)
+            .and_then(|base| base.services.get(name))
+            .map(|addr| ("base", *addr))
             .ok_or(StatusCode::NOT_FOUND)
     }
 }

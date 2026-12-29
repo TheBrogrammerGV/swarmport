@@ -85,7 +85,7 @@ impl Store {
         Ok(())
     }
 
-    fn active(&self, id: i64) -> Result<bool, Error> {
+    pub(super) fn active(&self, id: i64) -> Result<bool, Error> {
         Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND (expires_at IS NULL OR expires_at>?2))",params![id,now()],|row|row.get(0))?)
     }
 
