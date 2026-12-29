@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import platform
 import select
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -22,7 +23,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+with http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler) as server:
+    pathlib.Path(sys.argv[2]).touch()
+    server.serve_forever()
 """
 
 
@@ -31,15 +34,17 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
-def wait_for(probe):
-    for _ in range(200):
+def wait_for(probe, timeout=5, description="readiness or cleanup"):
+    deadline = time.monotonic() + timeout
+    last_error = None
+    while time.monotonic() < deadline:
         try:
             if probe():
                 return
-        except ConnectionRefusedError:
-            pass
+        except (ConnectionRefusedError, TimeoutError, socket.timeout) as error:
+            last_error = error
         time.sleep(.025)
-    raise RuntimeError("readiness or cleanup timed out")
+    raise RuntimeError(f"{description} timed out") from last_error
 
 
 def get(address, token=None, name="api"):
@@ -133,11 +138,15 @@ def scenario(binary, mode, shared, rounds):
             return json.loads(cli(*args, "--json"))
 
         def launch(sid, name):
+            ready = root / f"{sid}-{name}.ready"
             response = json.loads(cli("workspace", "--session", sid, "--json", "start",
-                                      name, "--http", "--", sys.executable, "-c", SERVER, name))
+                                      name, "--http", "--", sys.executable, "-c", SERVER, name, ready))
             proc = next(p for p in response["processes"] if p["name"] == name)
             pids.append(proc["pid"])
-            wait_for(lambda: get(proc["address"])[0] == 200)
+            label = f"session {sid} {name} at {proc['address']}"
+            wait_for(ready.exists, timeout=15, description=f"bind {label}")
+            wait_for(lambda: get(proc["address"])[0] == 200, timeout=15,
+                     description=f"HTTP readiness for {label}")
             return proc["address"]
 
         proxy = call("status")["proxy"]
