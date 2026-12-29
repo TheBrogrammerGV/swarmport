@@ -14,6 +14,11 @@ pub fn deadline(now: i64, ttl: u64) -> Option<i64> {
     now.checked_add(ttl as i64 * 1000)
 }
 
+/// M3 accepts only local endpoints with a concrete listening port.
+pub fn valid_endpoint(address: std::net::SocketAddr) -> bool {
+    address.ip().is_loopback() && address.port() != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

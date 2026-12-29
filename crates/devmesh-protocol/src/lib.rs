@@ -36,3 +36,36 @@ pub struct SessionReply {
     pub api_version: u32,
     pub sessions: Vec<Session>,
 }
+
+pub const SERVICE_PATH: &str = "/v1/services";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    pub name: String,
+    pub address: std::net::SocketAddr,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ServiceAction {
+    Register { service: Service },
+    Apply { services: Vec<Service> },
+    List,
+    Resolve { name: String },
+    Unregister { name: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceCommand {
+    pub session_id: i64,
+    pub command: ServiceAction,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServiceReply {
+    pub api_version: u32,
+    pub session_id: i64,
+    pub services: Vec<Service>,
+}

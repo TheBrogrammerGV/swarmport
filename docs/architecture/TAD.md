@@ -46,4 +46,19 @@ At the wire level, omitted or null TTL means persistent. The CLI supplies 3600 s
 
 Invalid inputs return 400, missing or expired IDs return 404, and duplicate names, lease changes on persistent sessions and capacity conflicts return 409. The active limit of 64 keeps list replies within the client's 16 KiB limit.
 
-SQLite state lives beside the socket with `.sqlite3` appended to its path. Serialized transactions check expiry before every command. A one-second sweep removes idle expired records. Startup discards all leases. IDs are never reused within a database. The UID is the authorization boundary for this milestone. Per-agent access and cleanup of future session-owned services and processes remain separate work.
+SQLite state lives beside the socket with `.sqlite3` appended to its path. Serialized transactions check expiry before every command. A one-second sweep removes idle expired records. Startup discards all leases. IDs are never reused within a database. The UID is the authorization boundary for this milestone. Per-agent access and cleanup of future session-owned processes remain separate work.
+
+## M3 service discovery API
+
+Send a JSON object to `POST /v1/services` using the same UID-authenticated socket. For example, `{"session_id":1,"command":{"action":"resolve","name":"api"}}`. The following commands share this envelope.
+
+| Action | Command fields |
+| --- | --- |
+| register | `service` containing a name and a loopback socket address |
+| apply | `services` containing a nonempty array of unique entries |
+| resolve, unregister | `name` |
+| list | No additional fields |
+
+Each entry has the form `{"name":"api","address":"127.0.0.1:8100"}`. Names follow session naming rules. IPv4 and IPv6 loopback addresses require a nonzero port. The request and response limits are 16 KiB each. Responses include `api_version`, `session_id` and a `services` array. List and apply return the full session registry sorted by name. Other actions return the affected entry.
+
+Registration conflicts and capacity violations return 409. Invalid entries return 400. Missing services and inactive sessions return 404. Queries never fall back to another session. A transaction verifies the session before each operation. SQLite cascades deletion to its registrations on expiry, explicit deletion and startup lease cleanup. Persistent registrations can outlive the listening process.

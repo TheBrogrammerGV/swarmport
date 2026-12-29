@@ -1,8 +1,10 @@
 //! Same-user HTTP/1 control plane over Unix domain sockets.
+mod services;
 mod sessions;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use devmesh_protocol::{API_VERSION, STATUS_PATH, Status};
+use devmesh_protocol::{SERVICE_PATH, ServiceCommand, ServiceReply};
 use devmesh_protocol::{SESSION_PATH, SessionCommand, SessionReply};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request, Response, StatusCode, client, server, service::service_fn};
@@ -107,7 +109,8 @@ async fn handle(
     authorized: bool,
     store: Arc<Mutex<Store>>,
 ) -> Response<Full<Bytes>> {
-    if !authorized || req.uri().path() != SESSION_PATH {
+    let service_request = req.uri().path() == SERVICE_PATH;
+    if !authorized || (!service_request && req.uri().path() != SESSION_PATH) {
         return response(req.method(), req.uri().path(), authorized);
     }
     if req.method() != Method::POST {
@@ -117,24 +120,41 @@ async fn handle(
             .insert("allow", hyper::header::HeaderValue::from_static("POST"));
         return reply;
     }
-    let Ok(body) = Limited::new(req.into_body(), 4096).collect().await else {
+    let Ok(body) = Limited::new(req.into_body(), if service_request { 16384 } else { 4096 })
+        .collect()
+        .await
+    else {
         return failure(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large");
     };
-    let Ok(command) = serde_json::from_slice(&body.to_bytes()) else {
-        return failure(StatusCode::BAD_REQUEST, "invalid_command");
-    };
-    let result =
-        tokio::task::spawn_blocking(move || store.lock().map_err(|_| Error::Storage)?.run(command))
-            .await;
-    match result {
-        Ok(Ok(sessions)) => json_response(
-            StatusCode::OK,
-            serde_json::json!(SessionReply {
+    let body = body.to_bytes();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut store = store.lock().map_err(|_| Error::Storage)?;
+        if service_request {
+            let cmd: ServiceCommand =
+                serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
+            let session_id = cmd.session_id;
+            let services = store.services(cmd)?;
+            Ok(serde_json::json!(ServiceReply {
+                api_version: API_VERSION,
+                session_id,
+                services
+            }))
+        } else {
+            let cmd = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
+            let sessions = store.run(cmd)?;
+            Ok(serde_json::json!(SessionReply {
                 api_version: API_VERSION,
                 sessions
-            })
-            .to_string(),
-        ),
+            }))
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(reply)) => json_response(StatusCode::OK, reply.to_string()),
+        Ok(Err(Error::BadCommand)) => failure(StatusCode::BAD_REQUEST, "invalid_command"),
+        Ok(Err(Error::InvalidService)) => failure(StatusCode::BAD_REQUEST, "invalid_service"),
+        Ok(Err(Error::ServiceMissing)) => failure(StatusCode::NOT_FOUND, "service_not_found"),
+        Ok(Err(Error::ServiceFull)) => failure(StatusCode::CONFLICT, "service_limit_reached"),
         Ok(Err(Error::Invalid)) => failure(StatusCode::BAD_REQUEST, "invalid_name_or_ttl"),
         Ok(Err(Error::Conflict)) => failure(StatusCode::CONFLICT, "name_in_use"),
         Ok(Err(Error::Missing)) => failure(StatusCode::NOT_FOUND, "session_missing_or_expired"),
@@ -202,6 +222,18 @@ pub async fn status(path: &Path) -> Result<Status> {
         status.api_version
     );
     Ok(status)
+}
+
+pub async fn service(path: &Path, command: ServiceCommand) -> Result<ServiceReply> {
+    let req = Request::post(SERVICE_PATH)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(serde_json::to_vec(&command)?)))?;
+    let reply: ServiceReply = serde_json::from_slice(&request(path, req).await?)?;
+    ensure!(
+        reply.api_version == API_VERSION && reply.session_id == command.session_id,
+        "unexpected service reply"
+    );
+    Ok(reply)
 }
 
 pub async fn session(path: &Path, command: SessionCommand) -> Result<SessionReply> {

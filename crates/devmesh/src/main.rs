@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use devmesh_protocol::SessionCommand;
+use devmesh_protocol::{Service, ServiceAction, ServiceCommand, SessionCommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -23,11 +23,59 @@ enum Command {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// Discover loopback services in a single session
+    Service {
+        #[arg(long)]
+        session: i64,
+        #[command(subcommand)]
+        action: ServiceOp,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Query the running daemon
     Status {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum ServiceOp {
+    /// Register a new name and loopback IP:port
+    Register {
+        name: String,
+        address: std::net::SocketAddr,
+    },
+    /// Atomically add or update entries from a JSON array
+    Apply {
+        file: PathBuf,
+    },
+    List,
+    Resolve {
+        name: String,
+    },
+    Unregister {
+        name: String,
+    },
+}
+
+impl ServiceOp {
+    fn command(self) -> std::io::Result<ServiceAction> {
+        Ok(match self {
+            Self::Register { name, address } => ServiceAction::Register {
+                service: Service { name, address },
+            },
+            Self::Apply { file } => {
+                let reader = std::io::BufReader::new(std::fs::File::open(file)?);
+                ServiceAction::Apply {
+                    services: serde_json::from_reader(reader)?,
+                }
+            }
+            Self::List => ServiceAction::List,
+            Self::Resolve { name } => ServiceAction::Resolve { name },
+            Self::Unregister { name } => ServiceAction::Unregister { name },
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -85,6 +133,41 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let result = match cli.command {
+        Command::Service {
+            session,
+            action,
+            json,
+        } => {
+            let removing = matches!(action, ServiceOp::Unregister { .. });
+            let command = match action.command() {
+                Ok(command) => command,
+                Err(e) => {
+                    eprintln!("Cannot read service manifest: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            devmesh_runtime::service(
+                &path,
+                ServiceCommand {
+                    session_id: session,
+                    command,
+                },
+            )
+            .await
+            .map(|reply| {
+                if json {
+                    println!("{}", serde_json::json!(reply));
+                    return;
+                }
+                if reply.services.is_empty() {
+                    println!("No registered services.");
+                }
+                for service in reply.services {
+                    let prefix = if removing { "Removed " } else { "" };
+                    println!("{prefix}{}  {}", service.name, service.address);
+                }
+            })
+        }
         Command::Session { action, json } => {
             let deleted = matches!(action, Action::Delete { .. });
             devmesh_runtime::session(&path, action.into())

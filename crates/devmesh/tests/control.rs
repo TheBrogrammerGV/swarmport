@@ -147,3 +147,77 @@ fn session_restart_and_isolation() {
     assert_eq!(session(&path, &["list"]), serde_json::json!([]));
     stop(daemon, &path);
 }
+
+fn service(path: &Path, id: &str, args: &[&str]) -> Result<serde_json::Value, String> {
+    let result = cli(path)
+        .args(["service", "--session", id, "--json"])
+        .args(args)
+        .output()
+        .unwrap();
+    if !result.status.success() {
+        return Err(String::from_utf8(result.stderr).unwrap());
+    }
+    let reply: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(reply["session_id"].to_string(), id);
+    Ok(reply["services"].clone())
+}
+
+#[test]
+fn service_discovery_is_scoped_and_atomic() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("private/control.sock");
+    let daemon = start(&path);
+    let a = session(&path, &["create", "a", "--persistent"])[0]["id"].to_string();
+    let b = session(&path, &["create", "b"])[0]["id"].to_string();
+    let register = ["register", "api", "127.0.0.1:8100"];
+    let resolve = ["resolve", "api"];
+    let initial = service(&path, &a, &register).unwrap();
+    assert!(
+        service(&path, &a, &register)
+            .unwrap_err()
+            .contains("name_in_use")
+    );
+    assert!(
+        service(&path, &b, &resolve)
+            .unwrap_err()
+            .contains("service_not_found")
+    );
+    let other = service(&path, &b, &["register", "api", "[::1]:8200"]).unwrap();
+    let manifest = dir.path().join("services.json");
+    let apply = ["apply", manifest.to_str().unwrap()];
+    fs::write(
+        &manifest,
+        r#"[{"name":"api","address":"127.0.0.1:8300"},{"name":"web","address":"0.0.0.0:8080"}]"#,
+    )
+    .unwrap();
+    assert!(
+        service(&path, &a, &apply)
+            .unwrap_err()
+            .contains("invalid_service")
+    );
+    assert_eq!(service(&path, &a, &resolve).unwrap(), initial);
+    fs::write(
+        &manifest,
+        r#"[{"name":"api","address":"127.0.0.1:8300"},{"name":"web","address":"127.0.0.1:8080"}]"#,
+    )
+    .unwrap();
+    let updated = service(&path, &a, &apply).unwrap();
+    assert_eq!(updated[0]["address"], "127.0.0.1:8300");
+    assert_eq!(updated[1]["name"], "web");
+    assert_eq!(service(&path, &b, &resolve).unwrap(), other);
+    service(&path, &b, &["unregister", "api"]).unwrap();
+    assert_eq!(
+        service(&path, &b, &["list"]).unwrap(),
+        serde_json::json!([])
+    );
+    stop(daemon, &path);
+    let daemon = start(&path);
+    assert_eq!(service(&path, &a, &["list"]).unwrap(), updated);
+    session(&path, &["delete", &a]);
+    assert!(
+        service(&path, &a, &resolve)
+            .unwrap_err()
+            .contains("session_missing_or_expired")
+    );
+    stop(daemon, &path);
+}

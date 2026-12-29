@@ -2,7 +2,7 @@
 
 A local Rust runtime for routing application traffic across independent development sessions.
 
-**M2 · Session lifecycle.** The CLI manages sessions through a local daemon on macOS and Linux. Application traffic routing is planned.
+**M3 · Service registration and discovery.** The CLI manages sessions through a local daemon on macOS and Linux. Application traffic routing is planned.
 
 ## Try it
 
@@ -30,9 +30,23 @@ cargo run -- session renew 1 --ttl 1200
 cargo run -- session delete 1
 ```
 
-A session defaults to a one-hour lease. Renewal sets the remaining lifetime from now (1–86,400 seconds). Leased sessions end on expiry or daemon restart. Persistent sessions survive restarts until explicitly deleted. Any process running as the daemon user can manage these sessions. Sessions currently track metadata only.
+A session defaults to a one-hour lease. Renewal sets the remaining lifetime from now (1–86,400 seconds). Leased sessions end on expiry or daemon restart. Persistent sessions survive restarts until explicitly deleted. Any process running as the daemon user can manage these sessions. Ending a session removes its service registrations.
 
 Names are case-sensitive and unique among active sessions. Use 1–63 ASCII letters, digits, underscores or hyphens. Each daemon supports up to 64 active sessions.
+
+## Discover services
+
+Create a session and replace `1` below with its ID. The same name can point to a different address in another session.
+
+```sh
+cargo run -- service --session 1 register api 127.0.0.1:8000
+cargo run -- service --session 1 resolve api
+cargo run -- service --session 1 apply examples/services.json
+cargo run -- service --session 1 list --json
+cargo run -- service --session 1 unregister api
+```
+
+Registration rejects duplicates. Applying a JSON manifest adds or updates all listed names in one transaction and preserves unlisted names. In this example, `api` moves to port 8100 and `web` appears on port 8080. The registry accepts up to 64 named loopback endpoints per session. Discovery returns stored addresses without starting services, checking availability or forwarding traffic.
 
 ## Getting started
 

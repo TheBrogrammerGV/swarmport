@@ -6,7 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub struct Store(Connection);
+pub struct Store(pub(super) Connection);
 
 #[derive(Debug)]
 pub enum Error {
@@ -15,6 +15,10 @@ pub enum Error {
     Missing,
     Persistent,
     Full,
+    BadCommand,
+    InvalidService,
+    ServiceMissing,
+    ServiceFull,
     Storage,
 }
 
@@ -25,7 +29,7 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -36,11 +40,18 @@ impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sessions (
+            "PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS sessions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,
             created_at INTEGER NOT NULL,
             expires_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS services (
+            session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            address TEXT NOT NULL,
+            PRIMARY KEY(session_id, name)
         );
         DELETE FROM sessions WHERE expires_at IS NOT NULL;",
         )?;
