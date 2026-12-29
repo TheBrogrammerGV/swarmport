@@ -1,7 +1,7 @@
 //! Existing Git worktrees and daemon-owned foreground process groups.
 use crate::sessions::{Error, Store, now};
 use devmesh_protocol::{
-    API_VERSION, ProcessInfo, WorkspaceAction, WorkspaceReply, WorkspaceRequest,
+    API_VERSION, CompletedProcess, ProcessInfo, WorkspaceAction, WorkspaceReply, WorkspaceRequest,
 };
 use rusqlite::{OptionalExtension, params};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
@@ -24,21 +24,20 @@ impl Managed {
         Pid::from_child(&self.child)
     }
     // Leave the leader unreaped until the group is signalled, preventing PID reuse.
-    fn exited(&self) -> bool {
-        matches!(
-            waitid(
-                WaitId::Pid(self.pid()),
-                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT
-            ),
-            Ok(Some(_))
+    fn outcome(&self) -> Option<rustix::process::WaitIdStatus> {
+        waitid(
+            WaitId::Pid(self.pid()),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         )
+        .ok()
+        .flatten()
     }
 }
 
 impl Drop for Managed {
     fn drop(&mut self) {
         let _ = kill_process_group(self.pid(), Signal::TERM);
-        if !self.exited() {
+        if self.outcome().is_none() {
             std::thread::sleep(Duration::from_millis(50));
         }
         let _ = kill_process_group(self.pid(), Signal::KILL);
@@ -74,7 +73,12 @@ impl Store {
         let mut changed = false;
         for index in (0..self.children.len()).rev() {
             let p = &self.children[index];
-            if p.exited() || !self.active(p.session)? {
+            let outcome = p.outcome();
+            let active = self.active(p.session)?;
+            if outcome.is_some() || !active {
+                if active {
+                    self.record(index, outcome)?;
+                }
                 self.remove_child(index)?;
                 changed = true;
             }
@@ -87,6 +91,32 @@ impl Store {
 
     pub(super) fn active(&self, id: i64) -> Result<bool, Error> {
         Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND (expires_at IS NULL OR expires_at>?2))",params![id,now()],|row|row.get(0))?)
+    }
+
+    // Explicit stops are distinct from jobs that exited successfully.
+    fn record(
+        &self,
+        index: usize,
+        outcome: Option<rustix::process::WaitIdStatus>,
+    ) -> Result<(), Error> {
+        let p = &self.children[index];
+        let code = outcome.as_ref().and_then(|s| s.exit_status());
+        let signal = outcome.as_ref().and_then(|s| s.terminating_signal());
+        self.db.execute(
+            "INSERT OR REPLACE INTO completed(session_id,name,pid,exit_code,signal,stopped)
+            VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                p.session,
+                p.info.name,
+                p.info.pid,
+                code,
+                signal,
+                outcome.is_none()
+            ],
+        )?;
+        self.db.execute("DELETE FROM completed WHERE rowid IN
+            (SELECT rowid FROM completed WHERE session_id=?1 ORDER BY rowid DESC LIMIT -1 OFFSET 16)",[p.session])?;
+        Ok(())
     }
 
     fn remove_child(&mut self, index: usize) -> Result<(), Error> {
@@ -143,6 +173,7 @@ impl Store {
                     .iter()
                     .position(|p| p.session == id && p.info.name == name)
                     .ok_or(Error::ProcessMissing)?;
+                self.record(index, None)?;
                 self.remove_child(index)?;
                 self.publish()?;
             }
@@ -201,6 +232,10 @@ impl Store {
                 } else {
                     None
                 };
+                tx.execute(
+                    "DELETE FROM completed WHERE session_id=?1 AND name=?2",
+                    params![id, name],
+                )?;
                 let child = command.spawn().map_err(|_| Error::Spawn)?;
                 let info = ProcessInfo {
                     name,
@@ -223,7 +258,24 @@ impl Store {
             .filter(|p| p.session == id)
             .map(|p| p.info.clone())
             .collect();
+        let completed = self
+            .db
+            .prepare(
+                "SELECT name,pid,exit_code,signal,stopped FROM completed
+            WHERE session_id=?1 ORDER BY rowid DESC",
+            )?
+            .query_map([id], |row| {
+                Ok(CompletedProcess {
+                    name: row.get(0)?,
+                    pid: row.get(1)?,
+                    exit_code: row.get(2)?,
+                    signal: row.get(3)?,
+                    stopped: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(WorkspaceReply {
+            completed,
             api_version: API_VERSION,
             session_id: id,
             worktree: root,

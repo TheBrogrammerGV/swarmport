@@ -98,7 +98,7 @@ The `devmesh mcp` subcommand uses rmcp over stdio. Each adapter process has one 
 | explain_route | name | Read the current proxy decision and revision |
 | renew_session | ttl in seconds | Reset the lease from now |
 | release_session | none | Delete the assigned session and clear the slot, including after an expired-session error |
-| operation_status | name | Report whether a named supervised process is running, without tracking historical jobs |
+| operation_status | name | Report the running process or its most recent recorded outcome |
 
 With `--session ID`, the router exposes only inspect_session, list_services, explain_route and operation_status. The operator selects the ID at startup. Disconnecting does not delete a session. A new adapter cannot acquire write access to an existing session. Tool failures use structured error codes. Diagnostics stay off stdout.
 
@@ -111,3 +111,11 @@ Same-user clients can read `GET /v1/diagnostics` over the control socket. Uptime
 The proxy records one outcome per completed handler. Forwarded counts include upstream HTTP errors. Denied counts authentication failures, missing counts absent routes, and failures cover other local errors and timeouts. The elapsed microseconds include upstream I/O and buffering through response construction. Connections dropped before handler completion are excluded. No request data is retained.
 
 Temporary SQLite triggers record creation, renewal, deletion and expiry in the same transaction as session changes. The latest 64 events are returned newest first with numeric session IDs. Events and counters reset on restart and are intended for local diagnosis only.
+
+## M8 supervised command outcomes
+
+Workspace replies retain the live `processes` array and add `completed`. For a normally exited leader, DevMesh records its exit code before reaping the process group. A signal death records the signal number instead. Explicit stops set `stopped` and leave both numbers null. Each entry includes the process name and PID so clients can identify a specific invocation.
+
+A temporary SQLite table holds at most 16 distinct completed names per session in recording order, newest first. Successful launches invalidate any previous result for the same name. Unbinding, session removal and daemon restart discard the records. They contain no arguments, environment or command output.
+
+MCP `operation_status` returns `running`, `process` and `completed`. A null completion with no running process means no outcome is available. It must not be interpreted as success. This interface reports command termination, not HTTP readiness or application health.

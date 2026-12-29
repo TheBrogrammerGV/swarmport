@@ -196,7 +196,7 @@ impl Adapter {
     }
 
     #[tool(
-        description = "Check whether a named supervised process is still running in this session."
+        description = "Check a supervised process and its latest exit code, signal or explicit stop."
     )]
     async fn operation_status(&self, Parameters(input): Parameters<Named>) -> Reply {
         let Some(session_id) = *self.session.lock().await else {
@@ -213,7 +213,8 @@ impl Adapter {
             .await
             .map(|reply| {
                 let process = reply.processes.into_iter().find(|p| p.name == input.name);
-                json!({"running":process.is_some(),"process":process})
+                let completed = reply.completed.into_iter().find(|p| p.name == input.name);
+                json!({"running":process.is_some(),"process":process,"completed":completed})
             }),
         )
     }

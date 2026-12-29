@@ -127,6 +127,17 @@ pub struct WorkspaceReply {
     pub session_id: i64,
     pub worktree: Option<std::path::PathBuf>,
     pub processes: Vec<ProcessInfo>,
+    #[serde(default)]
+    pub completed: Vec<CompletedProcess>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct CompletedProcess {
+    pub name: String,
+    pub pid: u32,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub stopped: bool,
 }
 
 pub const EXPLAIN_PATH: &str = "/v1/explain";

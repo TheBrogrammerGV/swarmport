@@ -234,6 +234,15 @@ async fn main() -> ExitCode {
                 } else {
                     println!("No worktree bound.");
                 }
+                for p in reply.completed {
+                    let outcome=match (p.exit_code,p.signal){
+                        _ if p.stopped=>"stopped".to_owned(),
+                        (Some(code),_)=>format!("exit {code}"),
+                        (_,Some(signal))=>format!("signal {signal}"),
+                        _=>"unknown outcome".to_owned(),
+                    };
+                    println!("{}  PID {}  {}",p.name,p.pid,outcome);
+                }
                 for p in reply.processes {
                     println!(
                         "{}  PID {}  {}",

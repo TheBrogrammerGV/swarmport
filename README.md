@@ -89,6 +89,8 @@ cargo run -- workspace --session 1 unbind
 
 For an HTTP app that reads `HOST` and `PORT`, use `workspace --session 1 start api --http -- ./your-server` while bound. This adds a temporary service named `api` for discovery and proxying. The port is released just before launch, so another process could claim it. Registration does not guarantee readiness. Stop the process to remove its registration.
 
+Check `workspace --session 1 list` for the last outcome of up to 16 completed commands. An exit code of 0 means success. A signal or an explicit stop is reported separately. Starting the same name again clears the previous result.
+
 Only start trusted foreground commands. They run with your user permissions and can modify the worktree. DevMesh passes arguments directly, discards standard output and error, and never checks out branches or deletes worktrees. A persistent session remembers its binding across daemon restarts. Processes are never automatically restarted.
 
 ## Connect an MCP client
@@ -117,6 +119,19 @@ The adapter can register an endpoint without starting the application. For live 
 Release sessions explicitly. Disconnecting leaves an owned session alive until its lease expires. Read-only access applies to the adapter's tools. A client with independent shell access as the daemon user can still invoke the CLI.
 
 Run `cargo test --locked -p devmesh --test control mcp::` to exercise the stdio protocol and five concurrent client routes.
+
+## Run DevMesh on its own code
+
+From a trusted checkout with Python 3.9+, Git and the Codex CLI on your PATH, run
+
+```sh
+cargo build --locked --release -p devmesh
+python3 scripts/dogfood.py
+```
+
+This uses the installed Codex app-server as an MCP client. It creates five temporary Git worktrees from HEAD and assigns each one a DevMesh crate. Each session launches `cargo test` under the same process name, `tests`. Codex checks the PID and exit code for each command. A read-only connection verifies a deliberately failed rerun, then the harness checks that releasing one session leaves the other four intact.
+
+Use `--include-changes` to apply tracked changes under `crates/` and in the root Cargo files to each copy. Untracked files are excluded. The script uses a temporary local clone, a private daemon, an isolated Codex home and a shared scratch Cargo target. Cargo can serialize builds on its target lock. Tests run offline with cached dependencies. The script sends no model prompts and makes no changes to your normal Codex configuration. The installed app-server may attempt background network connections.
 
 ## Diagnose and validate
 

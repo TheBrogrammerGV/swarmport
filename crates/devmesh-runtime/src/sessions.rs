@@ -69,6 +69,13 @@ impl Store {
             session_id INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
             path TEXT NOT NULL UNIQUE
         );
+        CREATE TEMP TABLE completed(
+            session_id INTEGER, name TEXT, pid INTEGER, exit_code INTEGER, signal INTEGER,
+            stopped INTEGER, UNIQUE(session_id,name)
+        );
+        CREATE TEMP TRIGGER forget_results AFTER DELETE ON worktrees BEGIN
+            DELETE FROM completed WHERE session_id=OLD.session_id;
+        END;
         CREATE TEMP TABLE managed(session_id INTEGER,name TEXT,address TEXT,PRIMARY KEY(session_id,name));
         CREATE TEMP VIEW registry AS SELECT session_id,name,address FROM services UNION ALL SELECT session_id,name,address FROM managed;
         DELETE FROM sessions WHERE expires_at IS NOT NULL;",

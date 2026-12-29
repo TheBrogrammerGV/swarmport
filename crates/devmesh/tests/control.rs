@@ -427,10 +427,14 @@ fn worktree_ownership_and_process_lifecycle() {
     session(&path, &["delete", &b]);
     assert!(!running(&pb["pid"]));
     assert!(running(&pa["pid"]));
-    wa(&["stop", "api"]).unwrap();
+    let stopped = wa(&["stop", "api"]).unwrap();
+    assert_eq!(stopped["completed"][0]["stopped"], true);
+    assert!(stopped["completed"][0]["exit_code"].is_null());
     assert!(!running(&pa["pid"]));
     assert_eq!(service(&path, &a, &["list"]).unwrap(), manual);
-    let pc = wa(&start_args).unwrap()["processes"][0].clone();
+    let restarted = wa(&start_args).unwrap();
+    assert_eq!(restarted["completed"], serde_json::json!([]));
+    let pc = restarted["processes"][0].clone();
     stop(daemon, &path);
     assert!(!running(&pc["pid"]));
     let daemon = start(&path);
@@ -441,7 +445,50 @@ fn worktree_ownership_and_process_lifecycle() {
     );
     assert_eq!(restored["processes"], serde_json::json!([]));
     assert_eq!(service(&path, &a, &["list"]).unwrap(), manual);
-    wa(&["unbind"]).unwrap();
+    assert_eq!(restored["completed"], serde_json::json!([]));
+    stop(daemon, &path);
+}
+
+#[test]
+fn completed_commands_are_bounded_and_scoped_to_the_binding() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let tree = dir.path().join("repo");
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .arg(&tree)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let path = dir.path().join("private/control.sock");
+    let daemon = start(&path);
+    let id = session(&path, &["create", "worker"])[0]["id"].to_string();
+    let run = |args: &[&str]| workspace(&path, &id, args).unwrap();
+    let bind = ["bind", tree.to_str().unwrap()];
+    run(&bind);
+    for i in 0..17 {
+        let name = format!("test-{i}");
+        let started = run(&["start", &name, "--", "sh", "-c", "exit 7"]);
+        let mut result = run(&["list"]);
+        for _ in 0..100 {
+            if result["processes"] == serde_json::json!([]) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            result = run(&["list"]);
+        }
+        let last = &result["completed"][0];
+        assert_eq!(last["pid"], started["processes"][0]["pid"]);
+        assert_eq!(last["exit_code"], 7);
+        assert_eq!(last["stopped"], false);
+        assert!(last["signal"].is_null());
+    }
+    let report = run(&["list"]);
+    assert_eq!(report["completed"].as_array().unwrap().len(), 16);
+    assert_eq!(report["completed"][15]["name"], "test-1");
+    run(&["unbind"]);
+    assert_eq!(run(&bind)["completed"], serde_json::json!([]));
     stop(daemon, &path);
 }
 
