@@ -1,10 +1,14 @@
 //! Same-user HTTP/1 control plane over Unix domain sockets.
+mod sessions;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use devmesh_protocol::{API_VERSION, STATUS_PATH, Status};
-use http_body_util::{BodyExt, Empty, Full, Limited};
+use devmesh_protocol::{SESSION_PATH, SessionCommand, SessionReply};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request, Response, StatusCode, client, server, service::service_fn};
 use hyper_util::rt::TokioIo;
+use sessions::{Error, Store};
+use std::sync::{Arc, Mutex};
 use std::{
     convert::Infallible,
     fs,
@@ -79,6 +83,10 @@ fn response(method: &Method, path: &str, authorized: bool) -> Response<Full<Byte
         };
         (StatusCode::OK, serde_json::json!(status).to_string())
     };
+    json_response(code, body)
+}
+
+fn json_response(code: StatusCode, body: String) -> Response<Full<Bytes>> {
     let mut builder = Response::builder()
         .status(code)
         .header("content-type", "application/json");
@@ -88,6 +96,52 @@ fn response(method: &Method, path: &str, authorized: bool) -> Response<Full<Byte
     builder
         .body(Full::new(Bytes::from(body)))
         .expect("static response headers")
+}
+
+fn failure(code: StatusCode, reason: &str) -> Response<Full<Bytes>> {
+    json_response(code, serde_json::json!({"error":reason}).to_string())
+}
+
+async fn handle(
+    req: Request<hyper::body::Incoming>,
+    authorized: bool,
+    store: Arc<Mutex<Store>>,
+) -> Response<Full<Bytes>> {
+    if !authorized || req.uri().path() != SESSION_PATH {
+        return response(req.method(), req.uri().path(), authorized);
+    }
+    if req.method() != Method::POST {
+        let mut reply = failure(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+        reply
+            .headers_mut()
+            .insert("allow", hyper::header::HeaderValue::from_static("POST"));
+        return reply;
+    }
+    let Ok(body) = Limited::new(req.into_body(), 4096).collect().await else {
+        return failure(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large");
+    };
+    let Ok(command) = serde_json::from_slice(&body.to_bytes()) else {
+        return failure(StatusCode::BAD_REQUEST, "invalid_command");
+    };
+    let result =
+        tokio::task::spawn_blocking(move || store.lock().map_err(|_| Error::Storage)?.run(command))
+            .await;
+    match result {
+        Ok(Ok(sessions)) => json_response(
+            StatusCode::OK,
+            serde_json::json!(SessionReply {
+                api_version: API_VERSION,
+                sessions
+            })
+            .to_string(),
+        ),
+        Ok(Err(Error::Invalid)) => failure(StatusCode::BAD_REQUEST, "invalid_name_or_ttl"),
+        Ok(Err(Error::Conflict)) => failure(StatusCode::CONFLICT, "name_in_use"),
+        Ok(Err(Error::Missing)) => failure(StatusCode::NOT_FOUND, "session_missing_or_expired"),
+        Ok(Err(Error::Persistent)) => failure(StatusCode::CONFLICT, "persistent_session"),
+        Ok(Err(Error::Full)) => failure(StatusCode::CONFLICT, "session_limit_reached"),
+        _ => failure(StatusCode::INTERNAL_SERVER_ERROR, "storage_failure"),
+    }
 }
 
 pub async fn serve(path: &Path) -> Result<()> {
@@ -100,19 +154,28 @@ pub async fn serve(path: &Path) -> Result<()> {
         original: path.symlink_metadata()?,
     };
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    let mut db_path = path.as_os_str().to_owned();
+    db_path.push(".sqlite3");
+    let store = Arc::new(Mutex::new(Store::open(Path::new(&db_path))?));
+    let mut sweep = tokio::time::interval(Duration::from_secs(1));
     eprintln!("DevMesh listening on {}", path.display());
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
+            _ = sweep.tick() => {
+                let store=store.clone();
+                tokio::task::spawn_blocking(move || store.lock().expect("session store").sweep()).await??;
+            }
             Some(_) = connections.join_next() => {},
             accepted = listener.accept(), if connections.len() < 64 => {
                 let (stream, _) = accepted?;
                 let authorized = stream.peer_cred().is_ok_and(|peer| peer.uid() == uid());
+                let store=store.clone();
                 connections.spawn(async move {
-                    let service = service_fn(move |req: Request<hyper::body::Incoming>| async move {
-                        Ok::<_, Infallible>(response(req.method(), req.uri().path(), authorized))
+                    let service = service_fn(move |req: Request<hyper::body::Incoming>| { let store=store.clone(); async move {
+                        Ok::<_, Infallible>(handle(req,authorized,store).await) }
                     });
                     let connection = server::conn::http1::Builder::new()
                         .keep_alive(false).serve_connection(TokioIo::new(stream), service);
@@ -127,6 +190,36 @@ pub async fn serve(path: &Path) -> Result<()> {
 }
 
 pub async fn status(path: &Path) -> Result<Status> {
+    let bytes = request(
+        path,
+        Request::get(STATUS_PATH).body(Full::new(Bytes::new()))?,
+    )
+    .await?;
+    let status: Status = serde_json::from_slice(&bytes).context("invalid status response")?;
+    ensure!(
+        status.api_version == API_VERSION,
+        "unsupported API version {}",
+        status.api_version
+    );
+    Ok(status)
+}
+
+pub async fn session(path: &Path, command: SessionCommand) -> Result<SessionReply> {
+    let req = Request::post(SESSION_PATH)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(serde_json::to_vec(&command)?)))?;
+    let reply: SessionReply = serde_json::from_slice(&request(path, req).await?)?;
+    ensure!(
+        reply.api_version == API_VERSION,
+        "unsupported API version {}",
+        reply.api_version
+    );
+    Ok(reply)
+}
+
+async fn request(path: &Path, mut req: Request<Full<Bytes>>) -> Result<Bytes> {
+    req.headers_mut()
+        .insert("host", hyper::header::HeaderValue::from_static("localhost"));
     check_directory(path, false)?;
     timeout(DEADLINE, async {
         let stream = UnixStream::connect(path)
@@ -138,27 +231,19 @@ pub async fn status(path: &Path) -> Result<Status> {
         );
         let (mut sender, connection) = client::conn::http1::handshake(TokioIo::new(stream)).await?;
         tokio::spawn(connection);
-        let req = Request::get(STATUS_PATH)
-            .header("host", "localhost")
-            .body(Empty::<Bytes>::new())?;
         let reply = sender.send_request(req).await?;
-        ensure!(
-            reply.status() == StatusCode::OK,
-            "daemon returned {}",
-            reply.status()
-        );
+        let code = reply.status();
         let bytes = Limited::new(reply.into_body(), 16384)
             .collect()
             .await
             .map_err(anyhow::Error::from_boxed)?
             .to_bytes();
-        let status: Status = serde_json::from_slice(&bytes).context("invalid status response")?;
         ensure!(
-            status.api_version == API_VERSION,
-            "unsupported API version {}",
-            status.api_version
+            code == StatusCode::OK,
+            "daemon returned {code}: {}",
+            String::from_utf8_lossy(&bytes)
         );
-        Ok(status)
+        Ok(bytes)
     })
     .await
     .context("daemon request timed out")?

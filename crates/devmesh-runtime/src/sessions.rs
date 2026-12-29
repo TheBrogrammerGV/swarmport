@@ -1,0 +1,131 @@
+use devmesh_domain::{deadline, valid_name};
+use devmesh_protocol::{Session, SessionCommand};
+use rusqlite::{Connection, params};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub struct Store(Connection);
+
+#[derive(Debug)]
+pub enum Error {
+    Invalid,
+    Conflict,
+    Missing,
+    Persistent,
+    Full,
+    Storage,
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(err: rusqlite::Error) -> Self {
+        eprintln!("session database error: {err}");
+        Self::Storage
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+impl Store {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER
+        );
+        DELETE FROM sessions WHERE expires_at IS NOT NULL;",
+        )?;
+        Ok(Self(db))
+    }
+
+    pub fn sweep(&self) -> rusqlite::Result<()> {
+        self.0
+            .execute("DELETE FROM sessions WHERE expires_at <= ?1", [now()])?;
+        Ok(())
+    }
+
+    pub fn run(&mut self, command: SessionCommand) -> Result<Vec<Session>, Error> {
+        self.execute(command, now())
+    }
+
+    fn execute(&mut self, command: SessionCommand, time: i64) -> Result<Vec<Session>, Error> {
+        use SessionCommand::*;
+        let tx = self.0.transaction()?;
+        tx.execute("DELETE FROM sessions WHERE expires_at <= ?1", [time])?;
+        let lease = |ttl| deadline(time, ttl).ok_or(Error::Invalid);
+        let target = match &command {
+            Create { name, ttl } => {
+                if !valid_name(name) {
+                    return Err(Error::Invalid);
+                }
+                let expires = ttl.map(lease).transpose()?;
+                if tx.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))? >= 64
+                {
+                    return Err(Error::Full);
+                }
+                if tx.execute("INSERT INTO sessions(name,created_at,expires_at) VALUES (?1,?2,?3) ON CONFLICT(name) DO NOTHING",params![name,time,expires])? == 0 {return Err(Error::Conflict);}
+                Some(tx.last_insert_rowid())
+            }
+            List => None,
+            Inspect { id } | Delete { id } => Some(*id),
+            Renew { id, ttl } => {
+                tx.execute(
+                    "UPDATE sessions SET expires_at=?1 WHERE id=?2 AND expires_at IS NOT NULL",
+                    params![lease(*ttl)?, id],
+                )?;
+                Some(*id)
+            }
+        };
+        let sessions=tx.prepare("SELECT id,name,created_at,expires_at FROM sessions WHERE ?1 IS NULL OR id=?1 ORDER BY id")?
+            .query_map([target],|r|Ok(Session{id:r.get(0)?,name:r.get(1)?,created_at:r.get(2)?,expires_at:r.get(3)?}))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if target.is_some() && sessions.is_empty() {
+            return Err(Error::Missing);
+        }
+        match command {
+            Delete { id } => {
+                tx.execute("DELETE FROM sessions WHERE id=?1", [id])?;
+            }
+            Renew { .. } if sessions[0].expires_at.is_none() => return Err(Error::Persistent),
+            _ => {}
+        }
+        tx.commit()?;
+        Ok(sessions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SessionCommand::*;
+    #[test]
+    fn expiry_prevents_renewal_and_id_reuse() {
+        let mut db = Store::open(Path::new(":memory:")).unwrap();
+        let create = || Create {
+            name: "one".into(),
+            ttl: Some(1),
+        };
+        let id = db.execute(create(), 100).unwrap()[0].id;
+        assert!(db.execute(Inspect { id }, 1099).is_ok());
+        assert!(matches!(
+            db.execute(Renew { id, ttl: 10 }, 1100),
+            Err(Error::Missing)
+        ));
+        let new_id = db.execute(create(), 1100).unwrap()[0].id;
+        assert_ne!(id, new_id);
+        assert!(matches!(
+            db.execute(Delete { id }, 1101),
+            Err(Error::Missing)
+        ));
+        assert_eq!(db.execute(List, 1101).unwrap()[0].id, new_id);
+    }
+}

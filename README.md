@@ -2,7 +2,7 @@
 
 A local Rust runtime for routing application traffic across independent development sessions.
 
-**M1 · Local control plane.** The CLI queries a foreground daemon over a Unix socket on macOS and Linux. Session management and application traffic routing are planned.
+**M2 · Session lifecycle.** The CLI manages sessions through a local daemon on macOS and Linux. Application traffic routing is planned.
 
 ## Try it
 
@@ -16,6 +16,23 @@ cargo run -p devmesh -- status --json
 Stop the daemon with Ctrl+C or SIGTERM. It drains active requests and removes its socket. A hard kill can leave a stale socket. Verify the daemon has exited before removing that file and restarting.
 
 The default socket is `~/.devmesh/control.sock`. Set `DEVMESH_SOCKET` in both terminals or pass `--socket PATH` to each command. The daemon can create the final directory. Existing socket directories must be private (0700) and owned by the current user.
+
+## Manage sessions
+
+With the daemon running, try the following. Replace `1` with the numeric ID printed for `feature`.
+
+```sh
+cargo run -- session create feature --ttl 600
+cargo run -- session create base --persistent
+cargo run -- session list --json
+cargo run -- session inspect 1
+cargo run -- session renew 1 --ttl 1200
+cargo run -- session delete 1
+```
+
+A session defaults to a one-hour lease. Renewal sets the remaining lifetime from now (1–86,400 seconds). Leased sessions end on expiry or daemon restart. Persistent sessions survive restarts until explicitly deleted. Any process running as the daemon user can manage these sessions. Sessions currently track metadata only.
+
+Names are case-sensitive and unique among active sessions. Use 1–63 ASCII letters, digits, underscores or hyphens. Each daemon supports up to 64 active sessions.
 
 ## Getting started
 

@@ -28,3 +28,22 @@ The CLI and daemon verify the peer's effective UID using Unix socket credentials
 `GET /v1/status` returns HTTP 200 with JSON containing numeric `api_version` (1), string `daemon_version` and numeric `pid`. The CLI rejects incompatible versions. The daemon returns 403 for an unverified peer, 404 for unknown paths and 405 for unsupported methods on the status path.
 
 The server accepts up to 64 concurrent connections, with one request per connection and a five-second deadline. The client limits response bodies to 16 KiB. Run `cargo test -p devmesh --test control` to exercise the executable against a temporary socket.
+
+## M2 session API
+
+Send a JSON command to `POST /v1/sessions` over the same authenticated socket. The body limit is 4 KiB. Examples follow.
+
+| Action | Request body |
+| --- | --- |
+| Create a lease | `{"action":"create","name":"feature","ttl":600}` |
+| Create a persistent session | `{"action":"create","name":"base","ttl":null}` |
+| List | `{"action":"list"}` |
+| Inspect | `{"action":"inspect","id":1}` |
+| Renew | `{"action":"renew","id":1,"ttl":1200}` |
+| Delete | `{"action":"delete","id":1}` |
+
+At the wire level, omitted or null TTL means persistent. The CLI supplies 3600 seconds by default. Successful replies contain `api_version` and a `sessions` array ordered by ID. Each entry has an ID, name, creation time (`created_at`) and optional deadline (`expires_at`), both in Unix milliseconds. Delete returns the removed entry.
+
+Invalid inputs return 400, missing or expired IDs return 404, and duplicate names, lease changes on persistent sessions and capacity conflicts return 409. The active limit of 64 keeps list replies within the client's 16 KiB limit.
+
+SQLite state lives beside the socket with `.sqlite3` appended to its path. Serialized transactions check expiry before every command. A one-second sweep removes idle expired records. Startup discards all leases. IDs are never reused within a database. The UID is the authorization boundary for this milestone. Per-agent access and cleanup of future session-owned services and processes remain separate work.

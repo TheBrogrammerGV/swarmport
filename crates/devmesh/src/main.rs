@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use devmesh_protocol::SessionCommand;
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -15,11 +16,62 @@ struct Cli {
 enum Command {
     /// Run in the foreground until SIGINT or SIGTERM
     Daemon,
+    /// Manage sessions owned by the local user
+    Session {
+        #[command(subcommand)]
+        action: Action,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Query the running daemon
     Status {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Create a one-hour lease by default
+    Create {
+        name: String,
+        #[arg(long, conflicts_with = "persistent", value_name = "SECONDS")]
+        ttl: Option<u64>,
+        #[arg(long)]
+        persistent: bool,
+    },
+    List,
+    Inspect {
+        id: i64,
+    },
+    /// Set a new lease duration from now, in seconds
+    Renew {
+        id: i64,
+        #[arg(long)]
+        ttl: u64,
+    },
+    Delete {
+        id: i64,
+    },
+}
+
+impl From<Action> for SessionCommand {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::Create {
+                name,
+                ttl,
+                persistent,
+            } => Self::Create {
+                name,
+                ttl: (!persistent).then_some(ttl.unwrap_or(3600)),
+            },
+            Action::List => Self::List,
+            Action::Inspect { id } => Self::Inspect { id },
+            Action::Renew { id, ttl } => Self::Renew { id, ttl },
+            Action::Delete { id } => Self::Delete { id },
+        }
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -33,6 +85,31 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let result = match cli.command {
+        Command::Session { action, json } => {
+            let deleted = matches!(action, Action::Delete { .. });
+            devmesh_runtime::session(&path, action.into())
+                .await
+                .map(|reply| {
+                    if json {
+                        println!("{}", serde_json::json!(reply));
+                        return;
+                    }
+                    if reply.sessions.is_empty() {
+                        println!("No active sessions.");
+                    }
+                    for session in reply.sessions {
+                        let state = if deleted {
+                            "deleted".to_owned()
+                        } else {
+                            session.expires_at.map_or_else(
+                                || "persistent".into(),
+                                |end| format!("expires at {end} (Unix ms)"),
+                            )
+                        };
+                        println!("{}  {}  {}", session.id, session.name, state);
+                    }
+                })
+        }
         Command::Daemon => devmesh_runtime::serve(&path).await,
         Command::Status { json } => devmesh_runtime::status(&path).await.map(|status| {
             if json {
