@@ -1,5 +1,8 @@
 //! Existing Git worktrees and daemon-owned foreground process groups.
-use crate::sessions::{Error, Store, now};
+use crate::{
+    sessions::{Error, Store, now},
+    worktrees,
+};
 use rusqlite::{OptionalExtension, Transaction, params};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::{
@@ -133,29 +136,6 @@ impl Launch<'_> {
     }
 }
 
-pub(super) fn worktree(path: &Path) -> Result<PathBuf, Error> {
-    if !path.is_absolute() {
-        return Err(Error::BadTree);
-    }
-    let result = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["rev-parse", "--show-toplevel"])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| Error::BadTree)?;
-    if !result.status.success() {
-        return Err(Error::BadTree);
-    }
-    let root = std::str::from_utf8(&result.stdout).map_err(|_| Error::BadTree)?;
-    Path::new(root.trim_end_matches('\n'))
-        .canonicalize()
-        .map_err(|_| Error::BadTree)
-}
-
 impl Store {
     pub fn reap(&mut self) -> Result<(), Error> {
         let mut changed = false;
@@ -249,14 +229,9 @@ impl Store {
             .map(PathBuf::from);
         match request.command {
             Bind { path } => {
-                let tree = worktree(&path)?;
-                if root.as_ref() != Some(&tree)
-                    && self.db.execute(
-                        "INSERT OR IGNORE INTO worktrees(session_id,path) VALUES(?1,?2)",
-                        params![id, tree.to_str().ok_or(Error::BadTree)?],
-                    )? == 0
-                {
-                    return Err(Error::TreeBusy);
+                let tree = worktrees::root(&path)?;
+                if root.as_ref() != Some(&tree) {
+                    worktrees::bind(&self.db, id, &tree)?;
                 }
                 root = Some(tree);
             }
@@ -281,7 +256,7 @@ impl Store {
             }
             Start { name, argv, http } => {
                 let path = root.as_deref().ok_or(Error::BadTree)?;
-                if worktree(path)? != path {
+                if worktrees::root(path)? != path {
                     return Err(Error::BadTree);
                 }
                 let tx = self.db.transaction()?;

@@ -4,6 +4,7 @@ use swarmport_protocol::{
     ProcessInfo, WORKSPACE_PATH, WorkspaceAction, WorkspaceReply, WorkspaceRequest,
 };
 mod up;
+mod worktrees;
 use swarmport_protocol::{WORKTREE_PATH, WorktreeCommand, WorktreeReply};
 mod diagnostics;
 use swarmport_protocol::{DIAGNOSTICS_PATH, Diagnostics};
@@ -426,6 +427,11 @@ pub async fn workspace(path: &Path, command: WorkspaceRequest) -> Result<Workspa
         "unexpected workspace reply"
     );
     Ok(reply)
+}
+
+/// Resolve a worktree root by the same rules as the daemon.
+pub fn worktree_root(path: &Path) -> Option<std::path::PathBuf> {
+    worktrees::root(path).ok()
 }
 
 pub async fn worktree(path: &Path, command: WorktreeCommand) -> Result<WorktreeReply> {

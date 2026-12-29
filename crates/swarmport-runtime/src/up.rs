@@ -1,24 +1,13 @@
 //! Session, binding and process changes addressed by Git worktree.
 use crate::{
-    sessions::{Error, Store, default_name, insert_session, now},
-    workspace::{Launch, worktree},
+    sessions::{Error, Store, insert_session, now},
+    workspace::Launch,
+    worktrees,
 };
-use rusqlite::{OptionalExtension, Row, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use std::path::Path;
-use swarmport_domain::deadline;
-use swarmport_protocol::{API_VERSION, Session, SessionCommand, WorktreeCommand, WorktreeReply};
-
-fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
-    Ok(Session {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        created_at: row.get(2)?,
-        expires_at: row.get(3)?,
-    })
-}
-
-const BOUND: &str = "SELECT s.id,s.name,s.created_at,s.expires_at FROM sessions s
-    JOIN worktrees w ON w.session_id=s.id WHERE w.path=?1";
+use swarmport_domain::{deadline, default_name};
+use swarmport_protocol::{API_VERSION, SessionCommand, WorktreeCommand, WorktreeReply};
 
 /// Return the session for the worktree at `root`, binding or creating one if needed.
 fn select(
@@ -28,11 +17,7 @@ fn select(
     time: i64,
     expires: i64,
 ) -> Result<i64, Error> {
-    let path = root.to_str().ok_or(Error::BadTree)?;
-    if let Some(bound) = tx.query_row(BOUND, [path], session).optional()? {
-        if requested.is_some_and(|name| name != bound.name) {
-            return Err(Error::TreeBusy);
-        }
+    if let Some(bound) = worktrees::find(tx, root, requested)? {
         return Ok(bound.id);
     }
     let id = if let Some(name) = requested {
@@ -55,10 +40,7 @@ fn select(
             err => err,
         })?
     };
-    tx.execute(
-        "INSERT INTO worktrees(session_id,path) VALUES(?1,?2)",
-        params![id, path],
-    )?;
+    worktrees::bind(tx, id, root)?;
     Ok(id)
 }
 
@@ -73,7 +55,7 @@ impl Store {
                 argv,
                 http,
             } => {
-                let root = worktree(&path)?;
+                let root = worktrees::root(&path)?;
                 // Exited processes and expired sessions must not hold names or paths.
                 self.sweep()?;
                 let time = now();
@@ -87,7 +69,7 @@ impl Store {
                      WHERE id=?2 AND expires_at IS NOT NULL AND expires_at<>?1",
                     params![expires, id],
                 )?;
-                let session = tx.query_row(BOUND, [root.to_str()], session)?;
+                let session = worktrees::find(&tx, &root, None)?;
                 let managed = Launch {
                     session: id,
                     root: &root,
@@ -103,17 +85,14 @@ impl Store {
                 self.publish()?;
                 Ok(WorktreeReply {
                     api_version: API_VERSION,
-                    session: Some(session),
+                    session,
                     processes: vec![process],
                 })
             }
             WorktreeCommand::Down { path } => {
-                let root = worktree(&path)?;
+                let root = worktrees::root(&path)?;
                 self.sweep()?;
-                let bound = self
-                    .db
-                    .query_row(BOUND, [root.to_str()], session)
-                    .optional()?;
+                let bound = worktrees::find(&self.db, &root, None)?;
                 let mut processes = Vec::new();
                 if let Some(session) = &bound {
                     processes = self.stop_all(session.id)?;

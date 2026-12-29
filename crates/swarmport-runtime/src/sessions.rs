@@ -1,9 +1,10 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::worktrees;
+use rusqlite::{Connection, Row, params};
 use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
-use swarmport_domain::{deadline, valid_name};
+use swarmport_domain::{deadline, default_name, valid_name};
 use swarmport_protocol::{Session, SessionCommand};
 
 pub struct Store {
@@ -50,20 +51,14 @@ pub(super) fn now() -> i64 {
         .as_millis() as i64
 }
 
-pub(super) fn default_name(root: &Path) -> String {
-    root.file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("project")
-        .chars()
-        .take(63)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
+/// Read a row selected as `id,name,created_at,expires_at`.
+pub(super) fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        created_at: row.get(2)?,
+        expires_at: row.get(3)?,
+    })
 }
 
 pub(super) fn insert_session(
@@ -146,21 +141,13 @@ impl Store {
         let lease = |ttl| deadline(time, ttl).ok_or(Error::Invalid);
         let target = match &command {
             Init { path, name } => {
-                let root = crate::workspace::worktree(path)?;
-                let path = root.to_str().ok_or(Error::BadTree)?;
-                let existing=tx.query_row("SELECT s.id,s.name FROM worktrees w JOIN sessions s ON w.session_id=s.id WHERE w.path=?1",[path],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).optional()?;
-                if let Some((id, bound)) = existing {
-                    if name.as_ref().is_some_and(|n| *n != bound) {
-                        return Err(Error::TreeBusy);
-                    }
-                    Some(id)
+                let root = worktrees::root(path)?;
+                if let Some(bound) = worktrees::find(&tx, &root, name.as_deref())? {
+                    Some(bound.id)
                 } else {
                     let name = name.clone().unwrap_or_else(|| default_name(&root));
                     let id = insert_session(&tx, &name, time, None)?;
-                    tx.execute(
-                        "INSERT INTO worktrees(session_id,path) VALUES(?1,?2)",
-                        params![id, path],
-                    )?;
+                    worktrees::bind(&tx, id, &root)?;
                     Some(id)
                 }
             }
@@ -181,7 +168,7 @@ impl Store {
             }
         };
         let sessions=tx.prepare("SELECT id,name,created_at,expires_at FROM sessions WHERE ?1 IS NULL OR id=?1 ORDER BY id")?
-            .query_map([target],|r|Ok(Session{id:r.get(0)?,name:r.get(1)?,created_at:r.get(2)?,expires_at:r.get(3)?}))?
+            .query_map([target], session)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if target.is_some() && sessions.is_empty() {
             return Err(Error::Missing);
