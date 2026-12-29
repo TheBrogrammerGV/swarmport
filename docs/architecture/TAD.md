@@ -21,6 +21,10 @@ On restart, reconcile durable records with live resources before restoring route
 - [ADR-009 — MCP integration](adr/009.md)
 - [ADR-010 — Engineering standards](adr/010.md)
 
-## First integration check
+## M1 control API
 
-Start a daemon on a temporary socket, query it from the CLI, check the protocol version and verify clean shutdown. Exercise missing sockets and denied requests as separate cases.
+The CLI and daemon verify the peer's effective UID using Unix socket credentials. All processes under that account can query status. Future session operations will need additional authorization.
+
+`GET /v1/status` returns HTTP 200 with JSON containing numeric `api_version` (1), string `daemon_version` and numeric `pid`. The CLI rejects incompatible versions. The daemon returns 403 for an unverified peer, 404 for unknown paths and 405 for unsupported methods on the status path.
+
+The server accepts up to 64 concurrent connections, with one request per connection and a five-second deadline. The client limits response bodies to 16 KiB. Run `cargo test -p devmesh --test control` to exercise the executable against a temporary socket.

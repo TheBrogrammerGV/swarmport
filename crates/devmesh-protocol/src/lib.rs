@@ -1,14 +1,12 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Wire contract for the local control plane.
+use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub const STATUS_PATH: &str = "/v1/status";
+pub const API_VERSION: u32 = 1;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Status {
+    pub api_version: u32,
+    pub daemon_version: String,
+    pub pid: u32,
 }

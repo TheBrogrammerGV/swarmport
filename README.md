@@ -2,7 +2,20 @@
 
 A local Rust runtime for routing application traffic across independent development sessions.
 
-**M0 · Workspace scaffold.** The executable and library tests are Cargo placeholders. The first runtime milestone is a CLI talking to a daemon over a Unix socket.
+**M1 · Local control plane.** The CLI queries a foreground daemon over a Unix socket on macOS and Linux. Session management and application traffic routing are planned.
+
+## Try it
+
+In one terminal, run `cargo run -p devmesh -- daemon`. In another terminal in the same workspace, run
+
+```sh
+cargo run -p devmesh -- status
+cargo run -p devmesh -- status --json
+```
+
+Stop the daemon with Ctrl+C or SIGTERM. It drains active requests and removes its socket. A hard kill can leave a stale socket. Verify the daemon has exited before removing that file and restarting.
+
+The default socket is `~/.devmesh/control.sock`. Set `DEVMESH_SOCKET` in both terminals or pass `--socket PATH` to each command. The daemon can create the final directory. Existing socket directories must be private (0700) and owned by the current user.
 
 ## Getting started
 
