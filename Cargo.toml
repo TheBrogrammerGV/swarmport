@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+
+members = [
+    "crates/devmesh",
+    "crates/devmesh-domain",
+    "crates/devmesh-protocol",
+    "crates/devmesh-net",
+    "crates/devmesh-runtime",
+]
