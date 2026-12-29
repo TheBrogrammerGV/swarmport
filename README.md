@@ -1,8 +1,18 @@
 # Modiegi DevMesh
 
-A local Rust runtime for routing application traffic across independent development sessions.
+DevMesh lets you and your coding agents run several versions of the same app side by side on one machine.
 
-**M7 · Diagnostics and release validation.** Developers and coding agents can manage isolated service registrations through the CLI and MCP. A local daemon binds Git worktrees to sessions, supervises processes and routes HTTP requests on macOS and Linux.
+## Why DevMesh?
+
+You give five coding agents five Git worktrees. In the spirit of xQc’s vibe coding streams, chat, we’re **SWARMING IT**.
+
+Unfortunately, *it* is `localhost:3000`.
+
+Git worktrees keep code changes separate. DevMesh does the same for the services you run. You can test a checkout fix while an agent rewrites the cart. Both sessions can call their own backend `api` and share one inventory service. You know which version answered each request, and you only have to start inventory once.
+
+When you finish testing, end your session. DevMesh stops the processes it started for you and leaves the agent’s session running. No hunting for stray PIDs or asking which terminal you can safely close.
+
+DevMesh is a local Rust runtime for macOS and Linux. You can use it from the CLI or through an MCP client.
 
 ## Try it
 
