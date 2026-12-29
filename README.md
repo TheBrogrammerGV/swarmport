@@ -160,7 +160,7 @@ See the [benchmark method and local sample](docs/benchmarks/README.md) and [rele
 
 ## Development checks
 
-Install rustup. The first Cargo command installs Rust 1.101.0, rustfmt and Clippy from `rust-toolchain.toml`. GitHub Actions runs these checks on Linux and macOS for pull requests and pushes to main.
+Install rustup. The first Cargo command installs Rust 1.101.0, rustfmt and Clippy from `rust-toolchain.toml`. GitHub Actions runs these checks on Linux for pull requests and pushes to main. While macOS CI is paused, run the same checks locally on macOS.
 
 ```sh
 cargo build --workspace --locked

@@ -14,7 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os:
+          - ubuntu-latest
+          # - macos-latest  # Temporarily paused pending runner availability.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

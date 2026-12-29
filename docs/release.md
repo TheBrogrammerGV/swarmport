@@ -4,7 +4,7 @@ The native archive is an unsigned development build. Extract it and run `./swarm
 
 ## Verify a candidate
 
-1. Check the exact commit on Linux and macOS. Run the workspace checks in the README and confirm the release workflow steps pass on both targets.
+1. Check the exact commit on Linux and macOS. Confirm Linux CI passes. While macOS CI is paused, run the README checks, packaging script and five-worktree smoke test manually on macOS.
 2. Run `sh scripts/package.sh` from the source checkout on each native host. It builds with the lockfile, extracts the archive, smoke-tests the CLI and verifies its SHA-256 digest. The archive and checksum stay in `target/dist`. To verify again, run `shasum -a 256 -c *.sha256` inside that directory.
 3. Run `python3 benches/workflows.py` and retain the JSON output with the revision. Repeat on an idle host before drawing performance conclusions. Investigate routing, denial or cleanup failures before shipping.
 4. Exercise one real coding-agent client against a temporary checkout. Check MCP discovery, read-only restrictions, session cleanup and compatibility with that client's protocol version.
