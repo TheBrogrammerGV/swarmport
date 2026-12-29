@@ -7,6 +7,7 @@ use std::{
 };
 
 pub struct Store {
+    pub(super) children: Vec<crate::workspace::Managed>,
     pub(super) db: Connection,
     pub(super) routes: Option<tokio::sync::watch::Sender<devmesh_net::Snapshot>>,
 }
@@ -24,6 +25,12 @@ pub enum Error {
     ServiceFull,
     Storage,
     ProxyDisabled,
+    BadTree,
+    TreeBusy,
+    ProcessMissing,
+    ProcessFull,
+    Spawn,
+    Managed,
 }
 
 impl From<rusqlite::Error> for Error {
@@ -57,12 +64,22 @@ impl Store {
             address TEXT NOT NULL,
             PRIMARY KEY(session_id, name)
         );
+        CREATE TABLE IF NOT EXISTS worktrees(
+            session_id INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            path TEXT NOT NULL UNIQUE
+        );
+        CREATE TEMP TABLE managed(session_id INTEGER,name TEXT,address TEXT,PRIMARY KEY(session_id,name));
+        CREATE TEMP VIEW registry AS SELECT session_id,name,address FROM services UNION ALL SELECT session_id,name,address FROM managed;
         DELETE FROM sessions WHERE expires_at IS NOT NULL;",
         )?;
-        Ok(Self { db, routes: None })
+        Ok(Self {
+            db,
+            routes: None,
+            children: Vec::new(),
+        })
     }
 
-    pub fn sweep(&self) -> Result<(), Error> {
+    pub fn sweep(&mut self) -> Result<(), Error> {
         if self
             .db
             .execute("DELETE FROM sessions WHERE expires_at <= ?1", [now()])?
@@ -70,11 +87,13 @@ impl Store {
         {
             self.publish()?;
         }
-        Ok(())
+        self.reap()
     }
 
     pub fn run(&mut self, command: SessionCommand) -> Result<Vec<Session>, Error> {
-        self.execute(command, now())
+        let reply = self.execute(command, now())?;
+        self.reap()?;
+        Ok(reply)
     }
 
     fn execute(&mut self, command: SessionCommand, time: i64) -> Result<Vec<Session>, Error> {

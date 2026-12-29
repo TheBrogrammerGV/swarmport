@@ -4,9 +4,20 @@ use devmesh_protocol::{Service, ServiceAction, ServiceCommand};
 use rusqlite::{Transaction, params};
 use std::collections::HashSet;
 
+fn managed(tx: &Transaction<'_>, id: i64, name: &str) -> Result<bool, Error> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM managed WHERE session_id=?1 AND name=?2)",
+        params![id, name],
+        |r| r.get(0),
+    )?)
+}
+
 fn put(tx: &Transaction<'_>, id: i64, service: &Service, update: bool) -> Result<(), Error> {
     if !valid_name(&service.name) || !valid_endpoint(service.address) {
         return Err(Error::InvalidService);
+    }
+    if managed(tx, id, &service.name)? {
+        return Err(Error::Managed);
     }
     let changed = tx.execute(
         "INSERT INTO services(session_id,name,address) VALUES (?1,?2,?3)
@@ -55,7 +66,7 @@ impl Store {
             return Err(Error::InvalidService);
         }
         let count: i64 = tx.query_row(
-            "SELECT count(*) FROM services WHERE session_id=?1",
+            "SELECT count(*) FROM registry WHERE session_id=?1",
             [id],
             |r| r.get(0),
         )?;
@@ -63,7 +74,7 @@ impl Store {
             return Err(Error::ServiceFull);
         }
         let services=tx.prepare(
-            "SELECT name,address FROM services WHERE session_id=?1 AND (?2 IS NULL OR name=?2) ORDER BY name"
+            "SELECT name,address FROM registry WHERE session_id=?1 AND (?2 IS NULL OR name=?2) ORDER BY name"
         )?.query_map(params![id,filter],|row| {
             let address:String=row.get(1)?;
             Ok(Service{name:row.get(0)?,address:address.parse().map_err(|_|rusqlite::Error::InvalidQuery)?})
@@ -71,7 +82,10 @@ impl Store {
         if filter.is_some() && services.is_empty() {
             return Err(Error::ServiceMissing);
         }
-        if matches!(request.command, Unregister { .. }) {
+        if let Unregister { name } = &request.command {
+            if managed(&tx, id, name)? {
+                return Err(Error::Managed);
+            }
             tx.execute(
                 "DELETE FROM services WHERE session_id=?1 AND name=?2",
                 params![id, filter],
@@ -119,7 +133,7 @@ mod tests {
         db.sweep().unwrap();
         assert_eq!(
             db.db
-                .query_row("SELECT count(*) FROM services", [], |row| row
+                .query_row("SELECT count(*) FROM registry", [], |row| row
                     .get::<_, i64>(0))
                 .unwrap(),
             0

@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use devmesh_protocol::{Service, ServiceAction, ServiceCommand, SessionCommand};
+use devmesh_protocol::{WorkspaceAction, WorkspaceRequest};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -19,6 +20,15 @@ enum Command {
         /// Enable the HTTP proxy on a loopback IP:port (0 chooses a free port)
         #[arg(long)]
         proxy: Option<std::net::SocketAddr>,
+    },
+    /// Bind an existing Git worktree and manage foreground processes
+    Workspace {
+        #[arg(long)]
+        session: i64,
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: WorkspaceOp,
     },
     /// Rotate and print the session proxy credential
     Token {
@@ -46,6 +56,26 @@ enum Command {
     Status {
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkspaceOp {
+    Bind {
+        path: PathBuf,
+    },
+    Unbind,
+    List,
+    /// Start a foreground command after --
+    Start {
+        name: String,
+        #[arg(long)]
+        http: bool,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    Stop {
+        name: String,
     },
 }
 
@@ -143,6 +173,54 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let result = match cli.command {
+        Command::Workspace {
+            session,
+            json,
+            action,
+        } => {
+            let command = match action {
+                WorkspaceOp::Bind { path } => match path.canonicalize() {
+                    Ok(path) => WorkspaceAction::Bind { path },
+                    Err(err) => {
+                        eprintln!("Cannot open worktree: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                },
+                WorkspaceOp::Unbind => WorkspaceAction::Unbind,
+                WorkspaceOp::List => WorkspaceAction::List,
+                WorkspaceOp::Start { name, http, argv } => {
+                    WorkspaceAction::Start { name, http, argv }
+                }
+                WorkspaceOp::Stop { name } => WorkspaceAction::Stop { name },
+            };
+            devmesh_runtime::workspace(
+                &path,
+                WorkspaceRequest {
+                    session_id: session,
+                    command,
+                },
+            )
+            .await
+            .map(|reply| {
+                if json {
+                    println!("{}", serde_json::json!(reply));
+                    return;
+                }
+                if let Some(root) = reply.worktree {
+                    println!("Worktree {}", root.display());
+                } else {
+                    println!("No worktree bound.");
+                }
+                for p in reply.processes {
+                    println!(
+                        "{}  PID {}  {}",
+                        p.name,
+                        p.pid,
+                        p.address.map(|a| a.to_string()).unwrap_or_default()
+                    );
+                }
+            })
+        }
         Command::Service {
             session,
             action,

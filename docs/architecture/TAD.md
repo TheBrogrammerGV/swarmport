@@ -46,7 +46,7 @@ At the wire level, omitted or null TTL means persistent. The CLI supplies 3600 s
 
 Invalid inputs return 400, missing or expired IDs return 404, and duplicate names, lease changes on persistent sessions and capacity conflicts return 409. The active limit of 64 keeps list replies within the client's 16 KiB limit.
 
-SQLite state lives beside the socket with `.sqlite3` appended to its path. Serialized transactions check expiry before every command. A one-second sweep removes idle expired records. Startup discards all leases. IDs are never reused within a database. The UID is the authorization boundary for this milestone. Per-agent access and cleanup of future session-owned processes remain separate work.
+SQLite state lives beside the socket with `.sqlite3` appended to its path. Serialized transactions check expiry before every command. A one-second sweep removes idle expired records. Startup discards all leases. IDs are never reused within a database. The UID is the authorization boundary for this milestone. Per-agent access remains separate work.
 
 ## M3 service discovery API
 
@@ -72,3 +72,15 @@ Each HTTP request must provide one `X-DevMesh-Token` and one case-sensitive serv
 Control mutations publish a new immutable snapshot under the store lock. Each request selects a destination from one revision before reading the body. In-flight requests retain that destination. Invalid credentials return 401, missing routes 404, upstream failures 502 and forwarding timeouts 504.
 
 M4 supports plain HTTP/1 origin-form requests, one per connection. Bodies are buffered up to 8 MiB each, with a 10-second forwarding deadline, a 15-second connection limit and at most 128 concurrent connections. Upgrades, CONNECT, streaming and upstream TLS are outside this implementation.
+
+## M5 worktrees and process supervision
+
+Send `POST /v1/workspace` over the same-user Unix socket. The request limit is 4 KiB. For example, `{"session_id":1,"command":{"action":"start","name":"api","argv":["./server"],"http":true}}`. Responses include the API version, session ID, canonical worktree path and current process list. Each process reports its name, PID and optional address.
+
+- `bind` takes an absolute `path` and uses Git to find the existing checkout root. Each root belongs to at most one session in the database. A session may bind one root at a time.
+- `start` rechecks the root and launches a foreground executable in a new process group. It receives `DEVMESH_SESSION_ID` and the daemon's PATH, HOME, LANG, TMPDIR and USER when available. Standard streams go to the null device. The daemon permits 64 managed processes in total.
+- With `http` enabled, DevMesh sets HOST to 127.0.0.1 and PORT to a dynamically selected port. A temporary SQLite table supplies process-owned services to discovery and routing. Manual registrations cannot replace them. Port handoff is best effort and has no readiness probe.
+- `list` reports live processes. `stop` takes a session-local `name`. Stop, deletion, lease expiry and normal daemon shutdown terminate owned groups with SIGTERM followed by SIGKILL after a short grace period. A one-second sweep detects exited leaders and removes temporary services.
+- `unbind` requires no remaining managed processes. Session deletion cascades to the binding. Neither operation modifies Git.
+
+The daemon retains live child handles and never signals PIDs recovered from disk. Forced daemon termination or processes that detach from the group can leave unmanaged children behind. A binding controls the working directory and provides no filesystem sandbox.

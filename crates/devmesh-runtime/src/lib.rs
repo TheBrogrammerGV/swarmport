@@ -1,4 +1,6 @@
 //! Same-user HTTP/1 control plane over Unix domain sockets.
+mod workspace;
+use devmesh_protocol::{WORKSPACE_PATH, WorkspaceReply, WorkspaceRequest};
 mod routing;
 mod services;
 use devmesh_protocol::{TOKEN_PATH, TokenReply, TokenRequest};
@@ -121,9 +123,15 @@ async fn handle(
     store: Arc<Mutex<Store>>,
     proxy: Option<SocketAddr>,
 ) -> Response<Full<Bytes>> {
+    let workspace_request = req.uri().path() == WORKSPACE_PATH;
     let token_request = req.uri().path() == TOKEN_PATH;
     let service_request = req.uri().path() == SERVICE_PATH;
-    if !authorized || (!token_request && !service_request && req.uri().path() != SESSION_PATH) {
+    if !authorized
+        || (!workspace_request
+            && !token_request
+            && !service_request
+            && req.uri().path() != SESSION_PATH)
+    {
         return response(req.method(), req.uri().path(), authorized, proxy);
     }
     if req.method() != Method::POST {
@@ -142,7 +150,10 @@ async fn handle(
     let body = body.to_bytes();
     let result = tokio::task::spawn_blocking(move || {
         let mut store = store.lock().map_err(|_| Error::Storage)?;
-        if token_request {
+        if workspace_request {
+            let cmd = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
+            Ok(serde_json::json!(store.workspace(cmd)?))
+        } else if token_request {
             let req = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
             let token = store.issue(req)?;
             Ok(serde_json::json!(TokenReply {
@@ -183,6 +194,14 @@ async fn handle(
     .await;
     match result {
         Ok(Ok(reply)) => json_response(StatusCode::OK, reply.to_string()),
+        Ok(Err(Error::BadTree)) => {
+            failure(StatusCode::BAD_REQUEST, "valid_bound_git_worktree_required")
+        }
+        Ok(Err(Error::TreeBusy)) => failure(StatusCode::CONFLICT, "worktree_in_use"),
+        Ok(Err(Error::ProcessMissing)) => failure(StatusCode::NOT_FOUND, "process_not_found"),
+        Ok(Err(Error::ProcessFull)) => failure(StatusCode::CONFLICT, "process_limit_reached"),
+        Ok(Err(Error::Spawn)) => failure(StatusCode::BAD_REQUEST, "cannot_launch_process"),
+        Ok(Err(Error::Managed)) => failure(StatusCode::CONFLICT, "stop_managed_process_first"),
         Ok(Err(Error::ProxyDisabled)) => failure(StatusCode::CONFLICT, "proxy_disabled"),
         Ok(Err(Error::BadCommand)) => failure(StatusCode::BAD_REQUEST, "invalid_command"),
         Ok(Err(Error::InvalidService)) => failure(StatusCode::BAD_REQUEST, "invalid_service"),
@@ -288,6 +307,18 @@ pub async fn service(path: &Path, command: ServiceCommand) -> Result<ServiceRepl
     ensure!(
         reply.api_version == API_VERSION && reply.session_id == command.session_id,
         "unexpected service reply"
+    );
+    Ok(reply)
+}
+
+pub async fn workspace(path: &Path, command: WorkspaceRequest) -> Result<WorkspaceReply> {
+    let req = Request::post(WORKSPACE_PATH)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(serde_json::to_vec(&command)?)))?;
+    let reply: WorkspaceReply = serde_json::from_slice(&request(path, req).await?)?;
+    ensure!(
+        reply.api_version == API_VERSION && reply.session_id == command.session_id,
+        "unexpected workspace reply"
     );
     Ok(reply)
 }

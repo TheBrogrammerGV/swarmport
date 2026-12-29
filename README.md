@@ -2,7 +2,7 @@
 
 A local Rust runtime for routing application traffic across independent development sessions.
 
-**M4 · Session-aware HTTP routing.** A local daemon manages sessions, discovers services and optionally proxies HTTP requests on macOS and Linux.
+**M5 · Worktrees and process supervision.** A local daemon binds Git worktrees to sessions, launches foreground processes and routes HTTP requests on macOS and Linux.
 
 ## Try it
 
@@ -63,6 +63,23 @@ unset token
 ```
 
 Each `token` command replaces the previous credential for that session. Keep it private. To opt into shared services, run `token 1 --base 2` with an active base session. This grants access to every service in session 2 unless overridden by name in session 1. Without a base, a missing service returns 404. Tokens expire with their sessions and are cleared on daemon restart.
+
+## Run a process in an existing worktree
+
+With the daemon running, create a session and substitute its ID for 1. Run these commands from a Git checkout. DevMesh uses the checkout root even if you bind a subdirectory.
+
+```sh
+cargo run -- session create worker
+cargo run -- workspace --session 1 bind .
+cargo run -- workspace --session 1 start example -- sleep 60
+cargo run -- workspace --session 1 list --json
+cargo run -- workspace --session 1 stop example
+cargo run -- workspace --session 1 unbind
+```
+
+For an HTTP app that reads `HOST` and `PORT`, use `workspace --session 1 start api --http -- ./your-server` while bound. This adds a temporary service named `api` for discovery and proxying. The port is released just before launch, so another process could claim it. Registration does not guarantee readiness. Stop the process to remove its registration.
+
+Only start trusted foreground commands. They run with your user permissions and can modify the worktree. DevMesh passes arguments directly, discards standard output and error, and never checks out branches or deletes worktrees. A persistent session remembers its binding across daemon restarts. Processes are never automatically restarted.
 
 ## Getting started
 

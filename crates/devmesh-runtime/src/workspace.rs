@@ -1,0 +1,233 @@
+//! Existing Git worktrees and daemon-owned foreground process groups.
+use crate::sessions::{Error, Store, now};
+use devmesh_protocol::{
+    API_VERSION, ProcessInfo, WorkspaceAction, WorkspaceReply, WorkspaceRequest,
+};
+use rusqlite::{OptionalExtension, params};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use std::{
+    net::TcpListener,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+pub(super) struct Managed {
+    session: i64,
+    child: Child,
+    info: ProcessInfo,
+}
+
+impl Managed {
+    fn pid(&self) -> Pid {
+        Pid::from_child(&self.child)
+    }
+    // Leave the leader unreaped until the group is signalled, preventing PID reuse.
+    fn exited(&self) -> bool {
+        matches!(
+            waitid(
+                WaitId::Pid(self.pid()),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT
+            ),
+            Ok(Some(_))
+        )
+    }
+}
+
+impl Drop for Managed {
+    fn drop(&mut self) {
+        let _ = kill_process_group(self.pid(), Signal::TERM);
+        if !self.exited() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = kill_process_group(self.pid(), Signal::KILL);
+        let _ = self.child.wait();
+    }
+}
+
+fn worktree(path: &Path) -> Result<PathBuf, Error> {
+    if !path.is_absolute() {
+        return Err(Error::BadTree);
+    }
+    let result = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--show-toplevel"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| Error::BadTree)?;
+    if !result.status.success() {
+        return Err(Error::BadTree);
+    }
+    let root = std::str::from_utf8(&result.stdout).map_err(|_| Error::BadTree)?;
+    Path::new(root.trim_end_matches('\n'))
+        .canonicalize()
+        .map_err(|_| Error::BadTree)
+}
+
+impl Store {
+    pub fn reap(&mut self) -> Result<(), Error> {
+        let mut changed = false;
+        for index in (0..self.children.len()).rev() {
+            let p = &self.children[index];
+            if p.exited() || !self.active(p.session)? {
+                self.remove_child(index)?;
+                changed = true;
+            }
+        }
+        if changed {
+            self.publish()?;
+        }
+        Ok(())
+    }
+
+    fn active(&self, id: i64) -> Result<bool, Error> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND (expires_at IS NULL OR expires_at>?2))",params![id,now()],|row|row.get(0))?)
+    }
+
+    fn remove_child(&mut self, index: usize) -> Result<(), Error> {
+        let p = &self.children[index];
+        self.db.execute(
+            "DELETE FROM managed WHERE session_id=?1 AND name=?2",
+            params![p.session, p.info.name],
+        )?;
+        self.children.swap_remove(index);
+        Ok(())
+    }
+
+    pub fn workspace(&mut self, request: WorkspaceRequest) -> Result<WorkspaceReply, Error> {
+        use WorkspaceAction::*;
+        self.reap()?;
+        let id = request.session_id;
+        if !self.active(id)? {
+            return Err(Error::Missing);
+        }
+        let mut root = self
+            .db
+            .query_row(
+                "SELECT path FROM worktrees WHERE session_id=?1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .map(PathBuf::from);
+        match request.command {
+            Bind { path } => {
+                let tree = worktree(&path)?;
+                if root.as_ref() != Some(&tree)
+                    && self.db.execute(
+                        "INSERT OR IGNORE INTO worktrees(session_id,path) VALUES(?1,?2)",
+                        params![id, tree.to_str().ok_or(Error::BadTree)?],
+                    )? == 0
+                {
+                    return Err(Error::TreeBusy);
+                }
+                root = Some(tree);
+            }
+            Unbind => {
+                if self.children.iter().any(|p| p.session == id) {
+                    return Err(Error::TreeBusy);
+                }
+                self.db
+                    .execute("DELETE FROM worktrees WHERE session_id=?1", [id])?;
+                root = None;
+            }
+            List => {}
+            Stop { name } => {
+                let index = self
+                    .children
+                    .iter()
+                    .position(|p| p.session == id && p.info.name == name)
+                    .ok_or(Error::ProcessMissing)?;
+                self.remove_child(index)?;
+                self.publish()?;
+            }
+            Start { name, argv, http } => {
+                let path = root.as_deref().ok_or(Error::BadTree)?;
+                if worktree(path)? != path {
+                    return Err(Error::BadTree);
+                }
+                if !devmesh_domain::valid_name(&name) || argv.is_empty() {
+                    return Err(Error::BadCommand);
+                }
+                if self
+                    .children
+                    .iter()
+                    .any(|p| p.session == id && p.info.name == name)
+                {
+                    return Err(Error::Conflict);
+                }
+                if self.children.len() >= 64 {
+                    return Err(Error::ProcessFull);
+                }
+                let mut command = Command::new(&argv[0]);
+                command
+                    .args(&argv[1..])
+                    .current_dir(path)
+                    .process_group(0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .env_clear()
+                    .env("DEVMESH_SESSION_ID", id.to_string());
+                for key in ["PATH", "HOME", "LANG", "TMPDIR", "USER"] {
+                    if let Some(val) = std::env::var_os(key) {
+                        command.env(key, val);
+                    }
+                }
+                let tx = self.db.transaction()?;
+                let address = if http {
+                    let (count,used):(usize,bool)=tx.query_row("SELECT count(*),coalesce(max(name=?2),0) FROM registry WHERE session_id=?1",params![id,name],|r|Ok((r.get(0)?,r.get(1)?)))?;
+                    if used {
+                        return Err(Error::Conflict);
+                    }
+                    if count >= 64 {
+                        return Err(Error::ServiceFull);
+                    }
+                    let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| Error::Spawn)?;
+                    let addr = listener.local_addr().map_err(|_| Error::Spawn)?;
+                    command
+                        .env("HOST", "127.0.0.1")
+                        .env("PORT", addr.port().to_string());
+                    tx.execute(
+                        "INSERT INTO managed VALUES(?1,?2,?3)",
+                        params![id, name, addr.to_string()],
+                    )?;
+                    Some(addr)
+                } else {
+                    None
+                };
+                let child = command.spawn().map_err(|_| Error::Spawn)?;
+                let info = ProcessInfo {
+                    name,
+                    pid: child.id(),
+                    address,
+                };
+                let managed = Managed {
+                    session: id,
+                    child,
+                    info,
+                };
+                tx.commit()?;
+                self.children.push(managed);
+                self.publish()?;
+            }
+        }
+        let processes = self
+            .children
+            .iter()
+            .filter(|p| p.session == id)
+            .map(|p| p.info.clone())
+            .collect();
+        Ok(WorkspaceReply {
+            api_version: API_VERSION,
+            session_id: id,
+            worktree: root,
+            processes,
+        })
+    }
+}

@@ -32,7 +32,7 @@ impl Store {
         };
         let mut stmt = self.db.prepare(
             "SELECT s.id,s.expires_at,r.name,r.address FROM sessions s
-             LEFT JOIN services r ON r.session_id=s.id
+             LEFT JOIN registry r ON r.session_id=s.id
              WHERE s.expires_at IS NULL OR s.expires_at>?1",
         )?;
         let mut rows = stmt.query([now()])?;

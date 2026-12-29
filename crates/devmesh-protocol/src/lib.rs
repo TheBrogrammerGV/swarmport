@@ -85,3 +85,46 @@ pub struct TokenReply {
     pub api_version: u32,
     pub token: String,
 }
+
+pub const WORKSPACE_PATH: &str = "/v1/workspace";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceRequest {
+    pub session_id: i64,
+    pub command: WorkspaceAction,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkspaceAction {
+    Bind {
+        path: std::path::PathBuf,
+    },
+    Unbind,
+    List,
+    Start {
+        name: String,
+        argv: Vec<String>,
+        #[serde(default)]
+        http: bool,
+    },
+    Stop {
+        name: String,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub name: String,
+    pub pid: u32,
+    pub address: Option<std::net::SocketAddr>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WorkspaceReply {
+    pub api_version: u32,
+    pub session_id: i64,
+    pub worktree: Option<std::path::PathBuf>,
+    pub processes: Vec<ProcessInfo>,
+}

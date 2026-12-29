@@ -305,3 +305,131 @@ fn proxy_routes_overrides_and_revokes_access() {
     assert!(proxy_call(address, &token, "api").starts_with("HTTP/1.1 401"));
     stop(daemon, &path);
 }
+
+fn workspace(path: &Path, id: &str, args: &[&str]) -> Result<serde_json::Value, String> {
+    let result = cli(path)
+        .args(["workspace", "--session", id, "--json"])
+        .args(args)
+        .output()
+        .unwrap();
+    if !result.status.success() {
+        return Err(String::from_utf8(result.stderr).unwrap());
+    }
+    Ok(serde_json::from_slice(&result.stdout).unwrap())
+}
+
+fn running(pid: &serde_json::Value) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[test]
+fn worktree_ownership_and_process_lifecycle() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("private/control.sock");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir.path())
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "repo"]);
+    git(&["-C", "repo", "commit", "--allow-empty", "-m", "initial"]);
+    git(&[
+        "-C",
+        "repo",
+        "worktree",
+        "add",
+        "--detach",
+        "../linked",
+        "HEAD",
+    ]);
+    let main = dir.path().join("repo");
+    let linked = dir.path().join("linked");
+    let daemon = start(&path);
+    let a = session(&path, &["create", "a", "--persistent"])[0]["id"].to_string();
+    let b = session(&path, &["create", "b"])[0]["id"].to_string();
+    let wa = |args: &[&str]| workspace(&path, &a, args);
+    let wb = |args: &[&str]| workspace(&path, &b, args);
+    assert!(wa(&["bind", dir.path().to_str().unwrap()]).is_err());
+    let bind = ["bind", linked.to_str().unwrap()];
+    wa(&bind).unwrap();
+    assert!(wb(&bind).unwrap_err().contains("worktree_in_use"));
+    wb(&["bind", main.to_str().unwrap()]).unwrap();
+    let manual = service(&path, &a, &["register", "web", "127.0.0.1:8080"]).unwrap();
+    let start_args = [
+        "start",
+        "api",
+        "--http",
+        "--",
+        "sh",
+        "-c",
+        r#"printf '%s:%s:%s' "$DEVMESH_SESSION_ID" "$HOST" "$PORT" > env.txt; exec sleep 60"#,
+    ];
+    let pa = wa(&start_args).unwrap()["processes"][0].clone();
+    assert!(wb(&["stop", "api"]).is_err());
+    let pb = wb(&start_args).unwrap()["processes"][0].clone();
+    assert!(wa(&["unbind"]).is_err());
+    assert!(wa(&start_args).is_err());
+    assert!(
+        service(&path, &a, &["unregister", "api"])
+            .unwrap_err()
+            .contains("stop_managed_process_first")
+    );
+    assert_eq!(
+        service(&path, &a, &["resolve", "api"]).unwrap()[0]["address"],
+        pa["address"]
+    );
+    for (tree, id, p) in [(&linked, &a, &pa), (&main, &b, &pb)] {
+        let file = tree.join("env.txt");
+        for _ in 0..100 {
+            if file.metadata().is_ok_and(|m| m.len() > 0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            format!("{}:{}", id, p["address"].as_str().unwrap())
+        );
+    }
+    session(&path, &["delete", &b]);
+    assert!(!running(&pb["pid"]));
+    assert!(running(&pa["pid"]));
+    wa(&["stop", "api"]).unwrap();
+    assert!(!running(&pa["pid"]));
+    assert_eq!(service(&path, &a, &["list"]).unwrap(), manual);
+    let pc = wa(&start_args).unwrap()["processes"][0].clone();
+    stop(daemon, &path);
+    assert!(!running(&pc["pid"]));
+    let daemon = start(&path);
+    let restored = wa(&["list"]).unwrap();
+    assert_eq!(
+        restored["worktree"],
+        linked.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(restored["processes"], serde_json::json!([]));
+    assert_eq!(service(&path, &a, &["list"]).unwrap(), manual);
+    wa(&["unbind"]).unwrap();
+    stop(daemon, &path);
+}
