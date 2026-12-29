@@ -13,7 +13,7 @@ export PATH="$HOME/.local/bin:$PATH"
 swarmport --version
 ```
 
-Set `SWARMPORT_BIN_DIR` to an absolute directory to override the default. Keep the same setting for upgrades and removal. To use downloaded files offline, place the matching archive and checksum together and set `SWARMPORT_DIST` to their directory. Checksums detect corruption. Download only from the trusted private release.
+Set `SWARMPORT_BIN_DIR` to an absolute directory to override the default. Keep the same setting for upgrades and removal. Use `install` for a fresh installation and `upgrade` to replace an existing managed binary. To use downloaded files offline, place the matching archive and checksum together and set `SWARMPORT_DIST` to their directory. Checksums detect corruption. Download only from the trusted private release.
 
 ## First project
 

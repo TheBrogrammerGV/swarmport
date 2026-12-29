@@ -12,18 +12,21 @@ digest() {
     else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 case "$dir" in /*) ;; *) fail "SWARMPORT_BIN_DIR must be absolute";; esac
-case "${1:-install}" in install|upgrade|uninstall) ;; *) fail "Usage: sh install.sh [install|upgrade|uninstall]";; esac
+[ "$#" -le 1 ] || fail "Usage: sh install.sh [install|upgrade|uninstall]"
+action=${1:-install}
+case "$action" in install|upgrade|uninstall) ;; *) fail "Usage: sh install.sh [install|upgrade|uninstall]";; esac
 if [ -e "$bin" ] || [ -L "$bin" ]; then
     [ -f "$bin" ] && [ ! -L "$bin" ] && [ -f "$marker" ] && [ ! -L "$marker" ] &&
         [ "$(digest "$bin")" = "$(cat "$marker")" ] || fail "Refusing to change unmanaged binary: $bin"
+    [ "$action" != install ] || fail "Already installed: $bin. Run install.sh upgrade to replace it."
     if "$bin" status >/dev/null 2>&1; then fail "Run swarmport stop before upgrading or uninstalling"; fi
-    if [ "${1:-}" = uninstall ]; then
+    if [ "$action" = uninstall ]; then
         rm "$bin" "$marker"
         echo "Removed $bin. Session data was preserved."
         exit 0
     fi
-elif [ "${1:-}" = uninstall ]; then
-    fail "No managed binary at $bin"
+elif [ "$action" != install ]; then
+    fail "No managed binary at $bin. Run install.sh install first."
 fi
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) host=aarch64-apple-darwin ;;

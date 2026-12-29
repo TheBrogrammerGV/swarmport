@@ -704,7 +704,22 @@ fn alpha_onboarding_is_atomic_and_repeatable() {
         );
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
     };
-    assert!(!run(&["doctor", "--json"]).status.success());
+    let advice = || {
+        let out = run(&["doctor", "--json"]);
+        assert!(!out.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["message"].as_str().unwrap().to_owned()
+    };
+    assert!(advice().contains("Run swarmport start"));
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&path, "keep this file").unwrap();
+    assert!(advice().contains("Choose a different --socket path"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "keep this file");
+    fs::remove_file(&path).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    assert!(advice().contains("only after confirming it is stale"));
+    fs::remove_file(&path).unwrap();
     let daemon = start(&path);
     assert!(json(&["doctor", "--json"])["healthy"].as_bool().unwrap());
     assert!(run(&["start"]).status.success());

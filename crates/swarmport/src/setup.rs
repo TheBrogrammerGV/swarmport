@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{
+    fs,
     net::SocketAddr,
+    os::unix::fs::FileTypeExt,
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
@@ -111,7 +113,19 @@ pub async fn doctor(path: &Path, json: bool) -> Result<()> {
     let version = env!("CARGO_PKG_VERSION");
     let healthy = git && status.as_ref().is_ok_and(|s| s.daemon_version == version);
     let message = match &status {
-        Err(err) => format!("{err:#}. Check directory permissions and run swarmport start."),
+        Err(err) => {
+            let advice = match fs::symlink_metadata(path) {
+                Ok(meta) if meta.file_type().is_socket() => {
+                    "Check whether the daemon is running. Remove the socket only after confirming it is stale."
+                }
+                Ok(_) => "The path is occupied by another file. Choose a different --socket path.",
+                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                    "Run swarmport start to create the socket."
+                }
+                Err(_) => "Check permissions on the socket directory.",
+            };
+            format!("{err:#}\n{advice}")
+        }
         Ok(s) if s.daemon_version != version => format!(
             "Daemon {} differs from CLI {version}. Restart the daemon.",
             s.daemon_version
