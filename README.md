@@ -117,6 +117,29 @@ Check `workspace --session 1 list` for the last outcome of up to 16 completed co
 
 Only start trusted foreground commands. They run with your user permissions and can modify the worktree. SwarmPort passes arguments directly, discards standard output and error, and never checks out branches or deletes worktrees. A persistent session remembers its binding across daemon restarts. Processes are never automatically restarted.
 
+## Use one command per worktree
+
+`up` and `down` act on the Git worktree that contains the current directory, so you do not need a session ID. With `swarmport` on your PATH, start the daemon and run these commands from a worktree.
+
+```sh
+swarmport start
+swarmport up api --http --wait 30 -- ./your-server
+swarmport up worker -- ./your-worker
+swarmport down
+```
+
+`up` uses the session bound to the worktree, including one that `init` created. If there is none, it creates a leased session named after the worktree directory and binds it. Pass `--session-name NAME` to choose the name or to bind an existing unbound session. The command runs from the worktree root, with the same environment and port handling as `workspace start`.
+
+For a persistent session, run `init` before the first `up`. If `up` already created a leased session, run `down` and then `init`.
+
+Each `up` sets the lease to `--ttl` seconds from now. The default is 3600, which can shorten a longer lease. Persistent sessions are unchanged. If the name belongs to a running process or, with `--http`, to a registered service, `up` fails. It also fails if the command cannot launch. In each case the session, binding and lease stay as they were.
+
+With `--http`, add `--wait SECONDS` to return after the process accepts a TCP connection. This does not check application health. If the process exits first, time runs out or you interrupt the wait, `up` fails and the process does not keep running. The session remains, and a leased session still expires as usual.
+
+Add `--json` to print `session_id`, `name`, `pid` and `address` for scripts. `up` does not issue a proxy token.
+
+`down` stops all processes in the worktree's session, including any that `up` did not start. It then deletes a leased session and its services. A persistent session keeps its binding and registered services. `down` succeeds if no session is bound.
+
 ## Connect an MCP client
 
 Build with `cargo build --locked`, then start `target/debug/swarmport daemon` in one terminal. Configure your MCP client to launch the adapter over stdio. Replace the example path with the absolute path to your binary.

@@ -103,12 +103,10 @@ pub async fn doctor(path: &Path, json: bool) -> Result<()> {
         .arg("--version")
         .output()
         .is_ok_and(|out| out.status.success());
-    let tree = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
+    let tree = std::env::current_dir()
         .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        .and_then(|dir| runtime::worktree_root(&dir))
+        .map(|root| root.to_string_lossy().into_owned());
     let status = runtime::status(path).await;
     let version = env!("CARGO_PKG_VERSION");
     let healthy = git && status.as_ref().is_ok_and(|s| s.daemon_version == version);

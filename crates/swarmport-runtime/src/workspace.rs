@@ -1,6 +1,9 @@
 //! Existing Git worktrees and daemon-owned foreground process groups.
-use crate::sessions::{Error, Store, now};
-use rusqlite::{OptionalExtension, params};
+use crate::{
+    sessions::{Error, Store, now},
+    worktrees,
+};
+use rusqlite::{OptionalExtension, Transaction, params};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::{
     net::TcpListener,
@@ -16,7 +19,7 @@ use swarmport_protocol::{
 pub(super) struct Managed {
     session: i64,
     child: Child,
-    info: ProcessInfo,
+    pub(super) info: ProcessInfo,
 }
 
 impl Managed {
@@ -45,27 +48,92 @@ impl Drop for Managed {
     }
 }
 
-pub(super) fn worktree(path: &Path) -> Result<PathBuf, Error> {
-    if !path.is_absolute() {
-        return Err(Error::BadTree);
+pub(super) struct Launch<'a> {
+    pub session: i64,
+    pub root: &'a Path,
+    pub name: String,
+    pub argv: &'a [String],
+    pub http: bool,
+}
+
+impl Launch<'_> {
+    /// Hold the returned process across commits.
+    pub fn run(self, tx: &Transaction<'_>, children: &[Managed]) -> Result<Managed, Error> {
+        let Self {
+            session,
+            root,
+            name,
+            argv,
+            http,
+        } = self;
+        if !swarmport_domain::valid_name(&name) || argv.is_empty() {
+            return Err(Error::BadCommand);
+        }
+        if children
+            .iter()
+            .any(|p| p.session == session && p.info.name == name)
+        {
+            return Err(Error::Conflict);
+        }
+        if children.len() >= 64 {
+            return Err(Error::ProcessFull);
+        }
+        let mut command = Command::new(&argv[0]);
+        command
+            .args(&argv[1..])
+            .current_dir(root)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .env_clear()
+            .env("SWARMPORT_SESSION_ID", session.to_string());
+        for key in ["PATH", "HOME", "LANG", "TMPDIR", "USER"] {
+            if let Some(val) = std::env::var_os(key) {
+                command.env(key, val);
+            }
+        }
+        let address = if http {
+            let (count, used): (i64, bool) = tx.query_row(
+                "SELECT count(*),coalesce(max(name=?2),0) FROM registry WHERE session_id=?1",
+                params![session, name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if used {
+                return Err(Error::Conflict);
+            }
+            if count >= 64 {
+                return Err(Error::ServiceFull);
+            }
+            let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| Error::Spawn)?;
+            let addr = listener.local_addr().map_err(|_| Error::Spawn)?;
+            command
+                .env("HOST", "127.0.0.1")
+                .env("PORT", addr.port().to_string());
+            tx.execute(
+                "INSERT INTO managed VALUES(?1,?2,?3)",
+                params![session, name, addr.to_string()],
+            )?;
+            Some(addr)
+        } else {
+            None
+        };
+        tx.execute(
+            "DELETE FROM completed WHERE session_id=?1 AND name=?2",
+            params![session, name],
+        )?;
+        let child = command.spawn().map_err(|_| Error::Spawn)?;
+        let info = ProcessInfo {
+            name,
+            pid: child.id(),
+            address,
+        };
+        Ok(Managed {
+            session,
+            child,
+            info,
+        })
     }
-    let result = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["rev-parse", "--show-toplevel"])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| Error::BadTree)?;
-    if !result.status.success() {
-        return Err(Error::BadTree);
-    }
-    let root = std::str::from_utf8(&result.stdout).map_err(|_| Error::BadTree)?;
-    Path::new(root.trim_end_matches('\n'))
-        .canonicalize()
-        .map_err(|_| Error::BadTree)
 }
 
 impl Store {
@@ -129,6 +197,20 @@ impl Store {
         Ok(())
     }
 
+    /// Stop every managed process in a session and return them sorted by name.
+    pub(super) fn stop_all(&mut self, session: i64) -> Result<Vec<ProcessInfo>, Error> {
+        let mut stopped = Vec::new();
+        for index in (0..self.children.len()).rev() {
+            if self.children[index].session == session {
+                stopped.push(self.children[index].info.clone());
+                self.record(index, None)?;
+                self.remove_child(index)?;
+            }
+        }
+        stopped.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(stopped)
+    }
+
     pub fn workspace(&mut self, request: WorkspaceRequest) -> Result<WorkspaceReply, Error> {
         use WorkspaceAction::*;
         self.reap()?;
@@ -147,14 +229,9 @@ impl Store {
             .map(PathBuf::from);
         match request.command {
             Bind { path } => {
-                let tree = worktree(&path)?;
-                if root.as_ref() != Some(&tree)
-                    && self.db.execute(
-                        "INSERT OR IGNORE INTO worktrees(session_id,path) VALUES(?1,?2)",
-                        params![id, tree.to_str().ok_or(Error::BadTree)?],
-                    )? == 0
-                {
-                    return Err(Error::TreeBusy);
+                let tree = worktrees::root(&path)?;
+                if root.as_ref() != Some(&tree) {
+                    worktrees::bind(&self.db, id, &tree)?;
                 }
                 root = Some(tree);
             }
@@ -179,74 +256,18 @@ impl Store {
             }
             Start { name, argv, http } => {
                 let path = root.as_deref().ok_or(Error::BadTree)?;
-                if worktree(path)? != path {
+                if worktrees::root(path)? != path {
                     return Err(Error::BadTree);
                 }
-                if !swarmport_domain::valid_name(&name) || argv.is_empty() {
-                    return Err(Error::BadCommand);
-                }
-                if self
-                    .children
-                    .iter()
-                    .any(|p| p.session == id && p.info.name == name)
-                {
-                    return Err(Error::Conflict);
-                }
-                if self.children.len() >= 64 {
-                    return Err(Error::ProcessFull);
-                }
-                let mut command = Command::new(&argv[0]);
-                command
-                    .args(&argv[1..])
-                    .current_dir(path)
-                    .process_group(0)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .env_clear()
-                    .env("SWARMPORT_SESSION_ID", id.to_string());
-                for key in ["PATH", "HOME", "LANG", "TMPDIR", "USER"] {
-                    if let Some(val) = std::env::var_os(key) {
-                        command.env(key, val);
-                    }
-                }
                 let tx = self.db.transaction()?;
-                let address = if http {
-                    let (count,used):(i64,bool)=tx.query_row("SELECT count(*),coalesce(max(name=?2),0) FROM registry WHERE session_id=?1",params![id,name],|r|Ok((r.get(0)?,r.get(1)?)))?;
-                    if used {
-                        return Err(Error::Conflict);
-                    }
-                    if count >= 64 {
-                        return Err(Error::ServiceFull);
-                    }
-                    let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| Error::Spawn)?;
-                    let addr = listener.local_addr().map_err(|_| Error::Spawn)?;
-                    command
-                        .env("HOST", "127.0.0.1")
-                        .env("PORT", addr.port().to_string());
-                    tx.execute(
-                        "INSERT INTO managed VALUES(?1,?2,?3)",
-                        params![id, name, addr.to_string()],
-                    )?;
-                    Some(addr)
-                } else {
-                    None
-                };
-                tx.execute(
-                    "DELETE FROM completed WHERE session_id=?1 AND name=?2",
-                    params![id, name],
-                )?;
-                let child = command.spawn().map_err(|_| Error::Spawn)?;
-                let info = ProcessInfo {
-                    name,
-                    pid: child.id(),
-                    address,
-                };
-                let managed = Managed {
+                let managed = Launch {
                     session: id,
-                    child,
-                    info,
-                };
+                    root: path,
+                    name,
+                    argv: &argv,
+                    http,
+                }
+                .run(&tx, &self.children)?;
                 tx.commit()?;
                 self.children.push(managed);
                 self.publish()?;

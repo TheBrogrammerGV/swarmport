@@ -127,3 +127,20 @@ The CLI starts a background daemon in a separate process group and checks its PI
 The `init` action on `POST /v1/sessions` accepts an absolute checkout path and an optional name. Worktree resolution, persistent session creation and binding run in one transaction. Repeated initialization returns the existing session without changing its lease. A different requested name for a bound worktree fails. No project files are created.
 
 Doctor checks Git availability, daemon reachability, protocol compatibility and version agreement. MCP configuration generation prints settings without changing client files or issuing credentials.
+
+## Worktree processes
+
+Send `POST /v1/worktree` over the same-user Unix socket. The request limit is 4 KiB. The daemon resolves `path` to its checkout root and finds the session bound to that root, so requests carry no session ID.
+
+| Action | Request body |
+| --- | --- |
+| Start a process | `{"action":"up","path":"/src/feature","session":null,"ttl":3600,"name":"api","argv":["./server"],"http":true}` |
+| Stop all processes | `{"action":"down","path":"/src/feature"}` |
+
+- `up` selects or creates the session, binds the root, sets the lease and launches the process in one transaction. Concurrent requests for one root share a session, and a failure rolls back every step. `ttl` is required, so a session that `up` creates always has a lease. A persistent session, such as one from `init`, stays persistent.
+- An explicit `session` creates that session or adopts an unbound one. Without it, a new session gets the same default name as `init` and never adopts an existing session.
+- `down` stops every managed process in the bound session. It then deletes a leased session. A persistent session keeps its binding, registrations and proxy credential.
+
+Replies contain `api_version`, `session` and `processes`. `session` is null when `down` finds no bound session. `processes` lists the process that `up` started or the processes that `down` stopped. Selection failures return 409 with `worktree_in_use`, `session_bound_to_another_worktree` or `default_session_name_in_use`. Other failures use the session and workspace codes.
+
+The CLI implements `up --wait` with the workspace API, because a control connection lasts at most five seconds. It polls the assigned address and accepts a connection only while the launched PID is still listed. On SIGINT or SIGTERM it stops the process, as it does on a timeout. A client that times out waiting for a control reply does not cancel the request, so `up` may still take effect. The MCP adapter does not expose these commands.

@@ -1,6 +1,11 @@
 //! Same-user HTTP/1 control plane over Unix domain sockets.
 mod workspace;
-use swarmport_protocol::{WORKSPACE_PATH, WorkspaceReply, WorkspaceRequest};
+use swarmport_protocol::{
+    ProcessInfo, WORKSPACE_PATH, WorkspaceAction, WorkspaceReply, WorkspaceRequest,
+};
+mod up;
+mod worktrees;
+use swarmport_protocol::{WORKTREE_PATH, WorktreeCommand, WorktreeReply};
 mod diagnostics;
 use swarmport_protocol::{DIAGNOSTICS_PATH, Diagnostics};
 mod routing;
@@ -10,7 +15,7 @@ use std::net::SocketAddr;
 use swarmport_protocol::{TOKEN_PATH, TokenReply, TokenRequest};
 use tokio::net::TcpListener;
 mod sessions;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request, Response, StatusCode, client, server, service::service_fn};
@@ -22,13 +27,13 @@ use std::{
     fs,
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use swarmport_protocol::{API_VERSION, STATUS_PATH, STOP_PATH, Status};
 use swarmport_protocol::{SERVICE_PATH, ServiceCommand, ServiceReply};
 use swarmport_protocol::{SESSION_PATH, SessionCommand, SessionReply};
 use tokio::{
-    net::{UnixListener, UnixStream},
+    net::{TcpStream, UnixListener, UnixStream},
     signal::unix::{SignalKind, signal},
     task::JoinSet,
     time::timeout,
@@ -152,11 +157,13 @@ async fn handle(
     }
     let explain_request = req.uri().path() == EXPLAIN_PATH;
     let workspace_request = req.uri().path() == WORKSPACE_PATH;
+    let worktree_request = req.uri().path() == WORKTREE_PATH;
     let token_request = req.uri().path() == TOKEN_PATH;
     let service_request = req.uri().path() == SERVICE_PATH;
     if !authorized
         || (!explain_request
             && !workspace_request
+            && !worktree_request
             && !token_request
             && !service_request
             && req.uri().path() != SESSION_PATH)
@@ -185,6 +192,9 @@ async fn handle(
         } else if workspace_request {
             let cmd = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
             Ok(serde_json::json!(store.workspace(cmd)?))
+        } else if worktree_request {
+            let cmd = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
+            Ok(serde_json::json!(store.worktree(cmd)?))
         } else if token_request {
             let req = serde_json::from_slice(&body).map_err(|_| Error::BadCommand)?;
             let token = store.issue(req)?;
@@ -230,6 +240,12 @@ async fn handle(
             failure(StatusCode::BAD_REQUEST, "valid_bound_git_worktree_required")
         }
         Ok(Err(Error::TreeBusy)) => failure(StatusCode::CONFLICT, "worktree_in_use"),
+        Ok(Err(Error::SessionBound)) => {
+            failure(StatusCode::CONFLICT, "session_bound_to_another_worktree")
+        }
+        Ok(Err(Error::DefaultNameTaken)) => {
+            failure(StatusCode::CONFLICT, "default_session_name_in_use")
+        }
         Ok(Err(Error::ProcessMissing)) => failure(StatusCode::NOT_FOUND, "process_not_found"),
         Ok(Err(Error::ProcessFull)) => failure(StatusCode::CONFLICT, "process_limit_reached"),
         Ok(Err(Error::Spawn)) => failure(StatusCode::BAD_REQUEST, "cannot_launch_process"),
@@ -411,6 +427,105 @@ pub async fn workspace(path: &Path, command: WorkspaceRequest) -> Result<Workspa
         "unexpected workspace reply"
     );
     Ok(reply)
+}
+
+/// Resolve a worktree root by the same rules as the daemon.
+pub fn worktree_root(path: &Path) -> Option<std::path::PathBuf> {
+    worktrees::root(path).ok()
+}
+
+pub async fn worktree(path: &Path, command: WorktreeCommand) -> Result<WorktreeReply> {
+    let req = Request::post(WORKTREE_PATH)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(serde_json::to_vec(&command)?)))?;
+    let reply: WorktreeReply = serde_json::from_slice(&request(path, req).await?)?;
+    ensure!(reply.api_version == API_VERSION, "unsupported API version");
+    Ok(reply)
+}
+
+/// Wait until `process` accepts a TCP connection at its assigned address.
+/// Stops the process on failure, SIGINT or SIGTERM and leaves its session in place.
+pub async fn wait_ready(
+    path: &Path,
+    session_id: i64,
+    process: &ProcessInfo,
+    limit: Duration,
+) -> Result<()> {
+    let address = process.address.context("process has no assigned address")?;
+    let list = || {
+        workspace(
+            path,
+            WorkspaceRequest {
+                session_id,
+                command: WorkspaceAction::List,
+            },
+        )
+    };
+    let owned = |reply: &WorkspaceReply| {
+        reply
+            .processes
+            .iter()
+            .any(|p| (&p.name, p.pid) == (&process.name, process.pid))
+    };
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let end = Instant::now() + limit;
+    let error = loop {
+        // Connecting to an unused ephemeral port can pick that port as the source
+        // and reach itself.
+        let connected = timeout(Duration::from_millis(250), TcpStream::connect(address))
+            .await
+            .is_ok_and(|stream| {
+                stream.is_ok_and(|s| s.local_addr().is_ok_and(|local| local != address))
+            });
+        // Another program can claim the port after the handoff, so a connection
+        // counts only while the launched process is alive.
+        let reply = match list().await {
+            Ok(reply) => reply,
+            Err(err) => break err,
+        };
+        if !owned(&reply) {
+            let outcome = reply
+                .completed
+                .iter()
+                .find(|p| (&p.name, p.pid) == (&process.name, process.pid))
+                .map_or_else(|| "unknown outcome".into(), |p| p.outcome());
+            bail!(
+                "{} ended before accepting connections ({outcome})",
+                process.name
+            );
+        }
+        if connected {
+            return Ok(());
+        }
+        if Instant::now() >= end {
+            break anyhow!(
+                "{} did not accept connections on {address} within {} seconds",
+                process.name,
+                limit.as_secs()
+            );
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            _ = interrupt.recv() => break anyhow!("interrupted before {} was ready", process.name),
+            _ = terminate.recv() => break anyhow!("terminated before {} was ready", process.name),
+        }
+    };
+    // The name may belong to a newer process by now.
+    if list().await.is_ok_and(|reply| owned(&reply)) {
+        workspace(
+            path,
+            WorkspaceRequest {
+                session_id,
+                command: WorkspaceAction::Stop {
+                    name: process.name.clone(),
+                },
+            },
+        )
+        .await
+        .with_context(|| format!("{error:#}, and {} could not be stopped", process.name))?;
+    }
+    Err(error)
 }
 
 pub async fn token(path: &Path, command: TokenRequest) -> Result<String> {

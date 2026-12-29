@@ -155,6 +155,43 @@ pub struct CompletedProcess {
     pub stopped: bool,
 }
 
+impl CompletedProcess {
+    pub fn outcome(&self) -> String {
+        match (self.exit_code, self.signal) {
+            _ if self.stopped => "stopped".into(),
+            (Some(code), _) => format!("exit {code}"),
+            (_, Some(signal)) => format!("signal {signal}"),
+            _ => "unknown outcome".into(),
+        }
+    }
+}
+
+pub const WORKTREE_PATH: &str = "/v1/worktree";
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorktreeCommand {
+    Up {
+        path: std::path::PathBuf,
+        session: Option<String>,
+        ttl: u64,
+        name: String,
+        argv: Vec<String>,
+        #[serde(default)]
+        http: bool,
+    },
+    Down {
+        path: std::path::PathBuf,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WorktreeReply {
+    pub api_version: u32,
+    pub session: Option<Session>,
+    pub processes: Vec<ProcessInfo>,
+}
+
 pub const EXPLAIN_PATH: &str = "/v1/explain";
 
 #[derive(Serialize, Deserialize)]
