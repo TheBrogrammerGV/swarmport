@@ -24,7 +24,7 @@ use std::{
     path::Path,
     time::Duration,
 };
-use swarmport_protocol::{API_VERSION, STATUS_PATH, Status};
+use swarmport_protocol::{API_VERSION, STATUS_PATH, STOP_PATH, Status};
 use swarmport_protocol::{SERVICE_PATH, ServiceCommand, ServiceReply};
 use swarmport_protocol::{SESSION_PATH, SessionCommand, SessionReply};
 use tokio::{
@@ -125,7 +125,18 @@ async fn handle(
     authorized: bool,
     store: Arc<Mutex<Store>>,
     proxy: Option<SocketAddr>,
+    shutdown: Arc<tokio::sync::Notify>,
 ) -> Response<Full<Bytes>> {
+    if authorized && req.uri().path() == STOP_PATH {
+        if req.method() != Method::POST {
+            return failure(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+        }
+        shutdown.notify_one();
+        return json_response(
+            StatusCode::OK,
+            serde_json::json!({"stopping":true}).to_string(),
+        );
+    }
     if authorized && req.uri().path() == DIAGNOSTICS_PATH {
         if req.method() != Method::GET {
             return failure(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
@@ -270,8 +281,10 @@ pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
     let mut sweep = tokio::time::interval(Duration::from_secs(1));
     eprintln!("SwarmPort listening on {}", path.display());
     let mut connections = JoinSet::new();
+    let shutdown = Arc::new(tokio::sync::Notify::new());
     loop {
         tokio::select! {
+            _ = shutdown.notified() => break,
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
             _ = sweep.tick() => {
@@ -288,9 +301,10 @@ pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
                 let (stream, _) = accepted?;
                 let authorized = stream.peer_cred().is_ok_and(|peer| peer.uid() == uid());
                 let store=store.clone();
+                let shutdown=shutdown.clone();
                 connections.spawn(async move {
-                    let service = service_fn(move |req: Request<hyper::body::Incoming>| { let store=store.clone(); async move {
-                        Ok::<_, Infallible>(handle(req,authorized,store,proxy).await) }
+                    let service = service_fn(move |req: Request<hyper::body::Incoming>| { let store=store.clone(); let shutdown=shutdown.clone(); async move {
+                        Ok::<_, Infallible>(handle(req,authorized,store,proxy,shutdown).await) }
                     });
                     let connection = server::conn::http1::Builder::new()
                         .keep_alive(false).serve_connection(TokioIo::new(stream), service);
@@ -303,6 +317,23 @@ pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
     drop(tcp);
     while traffic.join_next().await.is_some() {}
     while connections.join_next().await.is_some() {}
+    Ok(())
+}
+
+pub async fn stop(path: &Path) -> Result<()> {
+    request(
+        path,
+        Request::post(STOP_PATH).body(Full::new(Bytes::new()))?,
+    )
+    .await?;
+    timeout(Duration::from_secs(25), async {
+        while path.try_exists()? {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .context("daemon is still draining connections")??;
     Ok(())
 }
 

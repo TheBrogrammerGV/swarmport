@@ -674,3 +674,64 @@ mod mcp {
         stop(daemon, &path);
     }
 }
+
+#[test]
+fn alpha_onboarding_is_atomic_and_repeatable() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let path = tmp.path().join("private/control.sock");
+    let project = tmp.path().join("hello world");
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .arg(&project)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let run = |args: &[&str]| {
+        cli(&path)
+            .current_dir(&project)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let json = |args: &[&str]| {
+        let out = run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert!(!run(&["doctor", "--json"]).status.success());
+    let daemon = start(&path);
+    assert!(json(&["doctor", "--json"])["healthy"].as_bool().unwrap());
+    assert!(run(&["start"]).status.success());
+    assert!(!run(&["start", "--proxy", "127.0.0.1:0"]).status.success());
+    let first = json(&["init", "--json"]);
+    assert_eq!(first["sessions"][0]["name"], "hello-world");
+    assert!(first["sessions"][0]["expires_at"].is_null());
+    assert_eq!(json(&["init", "--json"]), first);
+    assert!(!run(&["init", "--name", "other"]).status.success());
+    assert!(
+        !cli(&path)
+            .current_dir(tmp.path())
+            .arg("init")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(json(&["session", "list", "--json"]), first);
+    let config = json(&["mcp-config", "claude", "--session", "1"]);
+    let server = &config["mcpServers"]["swarmport"];
+    assert_eq!(
+        server["args"],
+        serde_json::json!(["--socket", path, "mcp", "--session", "1"])
+    );
+    assert!(Path::new(server["command"].as_str().unwrap()).is_absolute());
+    assert!(run(&["stop"]).status.success());
+    assert!(!path.exists());
+    drop(daemon);
+}

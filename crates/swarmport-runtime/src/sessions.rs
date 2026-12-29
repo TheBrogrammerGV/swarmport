@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -46,6 +46,22 @@ pub(super) fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+fn insert_session(
+    tx: &rusqlite::Transaction<'_>,
+    name: &str,
+    time: i64,
+    expires: Option<i64>,
+) -> Result<i64, Error> {
+    if !valid_name(name) {
+        return Err(Error::Invalid);
+    }
+    if tx.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))? >= 64 {
+        return Err(Error::Full);
+    }
+    if tx.execute("INSERT INTO sessions(name,created_at,expires_at) VALUES (?1,?2,?3) ON CONFLICT(name) DO NOTHING",params![name,time,expires])?==0 {return Err(Error::Conflict);}
+    Ok(tx.last_insert_rowid())
 }
 
 impl Store {
@@ -111,18 +127,45 @@ impl Store {
         tx.execute("DELETE FROM sessions WHERE expires_at <= ?1", [time])?;
         let lease = |ttl| deadline(time, ttl).ok_or(Error::Invalid);
         let target = match &command {
-            Create { name, ttl } => {
-                if !valid_name(name) {
-                    return Err(Error::Invalid);
+            Init { path, name } => {
+                let root = crate::workspace::worktree(path)?;
+                let path = root.to_str().ok_or(Error::BadTree)?;
+                let existing=tx.query_row("SELECT s.id,s.name FROM worktrees w JOIN sessions s ON w.session_id=s.id WHERE w.path=?1",[path],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).optional()?;
+                if let Some((id, bound)) = existing {
+                    if name.as_ref().is_some_and(|n| *n != bound) {
+                        return Err(Error::TreeBusy);
+                    }
+                    Some(id)
+                } else {
+                    let default_name = root
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("project")
+                        .chars()
+                        .take(63)
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || c == '_' {
+                                c
+                            } else {
+                                '-'
+                            }
+                        })
+                        .collect::<String>();
+                    let id =
+                        insert_session(&tx, name.as_deref().unwrap_or(&default_name), time, None)?;
+                    tx.execute(
+                        "INSERT INTO worktrees(session_id,path) VALUES(?1,?2)",
+                        params![id, path],
+                    )?;
+                    Some(id)
                 }
-                let expires = ttl.map(lease).transpose()?;
-                if tx.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))? >= 64
-                {
-                    return Err(Error::Full);
-                }
-                if tx.execute("INSERT INTO sessions(name,created_at,expires_at) VALUES (?1,?2,?3) ON CONFLICT(name) DO NOTHING",params![name,time,expires])? == 0 {return Err(Error::Conflict);}
-                Some(tx.last_insert_rowid())
             }
+            Create { name, ttl } => Some(insert_session(
+                &tx,
+                name,
+                time,
+                ttl.map(lease).transpose()?,
+            )?),
             List => None,
             Inspect { id } | Delete { id } => Some(*id),
             Renew { id, ttl } => {

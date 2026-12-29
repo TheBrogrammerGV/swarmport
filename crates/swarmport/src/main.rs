@@ -1,4 +1,5 @@
 mod mcp;
+mod setup;
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 use swarmport_protocol::{Service, ServiceAction, ServiceCommand, SessionCommand};
@@ -16,6 +17,31 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Start a background daemon for this user
+    Start {
+        #[arg(long)]
+        proxy: Option<std::net::SocketAddr>,
+    },
+    /// Shut down the daemon and its managed processes
+    Stop,
+    /// Bind this Git worktree to a persistent session or reuse its current session
+    Init {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check Git, the worktree and daemon connectivity
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print MCP client settings without modifying configuration files
+    McpConfig {
+        client: setup::Client,
+        #[arg(long)]
+        session: Option<i64>,
+    },
     /// Show local counters and recent session events
     Diagnostics {
         #[arg(long)]
@@ -185,6 +211,11 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let result = match cli.command {
+        Command::Start{proxy}=>setup::start(&path,proxy).await,
+        Command::Stop=>swarmport_runtime::stop(&path).await.map(|_|println!("SwarmPort stopped")),
+        Command::Init{name,json}=>setup::init(&path,name,json).await,
+        Command::Doctor{json}=>setup::doctor(&path,json).await,
+        Command::McpConfig{client,session}=>setup::config(&path,client,session),
         Command::Diagnostics{json}=>swarmport_runtime::diagnostics(&path).await.map(|r|{
             if json {println!("{}",serde_json::json!(r));return;}
             println!("Uptime {}s   Sessions {}   Services {}   Processes {}",r.uptime_ms/1000,r.sessions,r.services,r.processes);

@@ -119,3 +119,11 @@ Workspace replies retain the live `processes` array and add `completed`. For a n
 A temporary SQLite table holds at most 16 distinct completed names per session in recording order, newest first. Successful launches invalidate any previous result for the same name. Unbinding, session removal and daemon restart discard the records. They contain no arguments, environment or command output.
 
 MCP `operation_status` returns `running`, `process` and `completed`. A null completion with no running process means no outcome is available. It must not be interpreted as success. This interface reports command termination, not HTTP readiness or application health.
+
+## M9 private alpha
+
+The CLI starts a background daemon in a separate process group and checks its PID using the authenticated status API. The daemon does not install a login service. A same-user `POST /v1/stop` request triggers the same drain and cleanup as SIGTERM. The CLI waits for socket removal.
+
+The `init` action on `POST /v1/sessions` accepts an absolute checkout path and an optional name. Worktree resolution, persistent session creation and binding run in one transaction. Repeated initialization returns the existing session without changing its lease. A different requested name for a bound worktree fails. No project files are created.
+
+Doctor checks Git availability, daemon reachability, protocol compatibility and version agreement. MCP configuration generation prints settings without changing client files or issuing credentials.

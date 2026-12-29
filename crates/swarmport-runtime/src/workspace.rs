@@ -45,7 +45,7 @@ impl Drop for Managed {
     }
 }
 
-fn worktree(path: &Path) -> Result<PathBuf, Error> {
+pub(super) fn worktree(path: &Path) -> Result<PathBuf, Error> {
     if !path.is_absolute() {
         return Err(Error::BadTree);
     }

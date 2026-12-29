@@ -38,12 +38,10 @@ class Codex:
         home.mkdir(mode=0o700)
         self.responses = queue.Queue()
         self.serial = 0
-        config = '[mcp_servers.swarmport]\ncommand = ' + json.dumps(str(binary))
-        args = ["--socket", str(socket), "mcp"]
+        args = [binary, "--socket", socket, "mcp-config", "codex"]
         if observer:
             args.extend(["--session", str(observer)])
-        config += '\nargs = ' + json.dumps(args) + '\n'
-        (home / "config.toml").write_text(config)
+        (home / "config.toml").write_text(sp.check_output(args, text=True, timeout=10))
         env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG") if k in os.environ}
         env["CODEX_HOME"] = str(home)
         self.child = sp.Popen(["codex", "app-server"], cwd=root, env=env,

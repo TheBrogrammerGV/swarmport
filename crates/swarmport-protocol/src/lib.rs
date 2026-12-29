@@ -1,6 +1,7 @@
 //! Wire contract for the local control plane.
 use serde::{Deserialize, Serialize};
 
+pub const STOP_PATH: &str = "/v1/stop";
 pub const STATUS_PATH: &str = "/v1/status";
 pub const API_VERSION: u32 = 1;
 
@@ -17,11 +18,25 @@ pub const SESSION_PATH: &str = "/v1/sessions";
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionCommand {
-    Create { name: String, ttl: Option<u64> },
+    Init {
+        path: std::path::PathBuf,
+        name: Option<String>,
+    },
+    Create {
+        name: String,
+        ttl: Option<u64>,
+    },
     List,
-    Inspect { id: i64 },
-    Renew { id: i64, ttl: u64 },
-    Delete { id: i64 },
+    Inspect {
+        id: i64,
+    },
+    Renew {
+        id: i64,
+        ttl: u64,
+    },
+    Delete {
+        id: i64,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

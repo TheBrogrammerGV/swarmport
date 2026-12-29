@@ -16,6 +16,18 @@ When you finish testing, end your session. SwarmPort stops the processes it star
 
 SwarmPort is a local Rust runtime for macOS and Linux. You can use it from the CLI or through an MCP client.
 
+## Private alpha
+
+See the [binary installation guide](docs/alpha.md) for macOS and Linux. After installing, run these commands inside a trusted Git checkout.
+
+```sh
+swarmport start
+swarmport doctor
+swarmport init
+```
+
+Use `swarmport stop` to stop the daemon and its managed processes. Run `swarmport mcp-config codex` or `swarmport mcp-config claude` to print client configuration.
+
 ## Try it
 
 SwarmPort is an early development build for macOS and Linux. Install Git and [rustup](https://rustup.rs/), then clone the repository. The toolchain file selects Rust 1.101.0.

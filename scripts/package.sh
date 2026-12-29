@@ -13,9 +13,11 @@ mkdir -p target/dist
 stage=$(mktemp -d "$PWD"/target/dist/stage.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/$name"
+python3 scripts/notices.py "$host" > "$stage/$name/THIRD_PARTY_NOTICES.txt"
+
 cp "$binary" LICENSE README.md CONTRIBUTING.md SECURITY.md "$stage/$name/"
 mkdir "$stage/$name/docs" "$stage/$name/examples"
-cp docs/release.md docs/migration.md "$stage/$name/docs/"
+cp docs/alpha.md docs/release.md docs/migration.md "$stage/$name/docs/"
 mkdir "$stage/$name/docs/benchmarks" "$stage/$name/docs/product" "$stage/$name/docs/architecture"
 cp docs/benchmarks/README.md docs/benchmarks/swarmport-macos-arm64.json "$stage/$name/docs/benchmarks/"
 cp docs/product/PRD.md "$stage/$name/docs/product/"
