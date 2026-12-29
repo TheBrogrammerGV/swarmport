@@ -103,3 +103,11 @@ The `devmesh mcp` subcommand uses rmcp over stdio. Each adapter process has one 
 With `--session ID`, the router exposes only inspect_session, list_services, explain_route and operation_status. The operator selects the ID at startup. Disconnecting does not delete a session. A new adapter cannot acquire write access to an existing session. Tool failures use structured error codes. Diagnostics stay off stdout.
 
 The daemon accepts `POST /v1/explain` with `{"session_id":1,"name":"api"}`. It uses the active grant and the same snapshot resolver as the proxy. Decisions are `proxy_disabled`, `no_credential`, `no_route`, `session` or `base`. Successful lookups include an address. The endpoint never returns the grant token. A decision describes routing at lookup time and does not test upstream health.
+
+## M7 diagnostics
+
+Same-user clients can read `GET /v1/diagnostics` over the control socket. Uptime is monotonic. Session deadlines and event timestamps use Unix milliseconds. Counts reflect active sessions and their services, plus tracked child handles until the next sweep. The optional revision identifies the current proxy snapshot.
+
+The proxy records one outcome per completed handler. Forwarded counts include upstream HTTP errors. Denied counts authentication failures, missing counts absent routes, and failures cover other local errors and timeouts. The elapsed microseconds include upstream I/O and buffering through response construction. Connections dropped before handler completion are excluded. No request data is retained.
+
+Temporary SQLite triggers record creation, renewal, deletion and expiry in the same transaction as session changes. The latest 64 events are returned newest first with numeric session IDs. Events and counters reset on restart and are intended for local diagnosis only.

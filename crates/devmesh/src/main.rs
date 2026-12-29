@@ -16,6 +16,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show local counters and recent session events
+    Diagnostics {
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve local MCP tools over stdin/stdout
     Mcp {
         /// Observe an existing session in read-only mode
@@ -180,6 +185,16 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let result = match cli.command {
+        Command::Diagnostics{json}=>devmesh_runtime::diagnostics(&path).await.map(|r|{
+            if json {println!("{}",serde_json::json!(r));return;}
+            println!("Uptime {}s   Sessions {}   Services {}   Processes {}",r.uptime_ms/1000,r.sessions,r.services,r.processes);
+            if let Some(revision)=r.revision{
+                let p=r.proxy;
+                println!("Proxy revision {revision}   Requests {}   Forwarded {}   Denied {}   Missing {}   Failed {}",p.requests,p.forwarded,p.denied,p.missing,p.failures);
+                println!("Handler time (µs)   Mean {}   Max {}",p.total_us.checked_div(p.requests).unwrap_or_default(),p.max_us);
+            }else{println!("Proxy disabled");}
+            for event in r.events {println!("{}  session {}  {}",event.timestamp_ms,event.session_id,event.action);}
+        }),
         Command::Mcp { session } => mcp::run(path.clone(), session).await,
         Command::Workspace {
             session,

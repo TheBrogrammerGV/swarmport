@@ -7,6 +7,7 @@ use std::{
 };
 
 pub struct Store {
+    pub(super) telemetry: crate::diagnostics::Telemetry,
     pub(super) children: Vec<crate::workspace::Managed>,
     pub(super) db: Connection,
     pub(super) routes: Option<tokio::sync::watch::Sender<devmesh_net::Snapshot>>,
@@ -73,6 +74,7 @@ impl Store {
         DELETE FROM sessions WHERE expires_at IS NOT NULL;",
         )?;
         Ok(Self {
+            telemetry: crate::diagnostics::Telemetry::new(&db)?,
             db,
             routes: None,
             children: Vec::new(),

@@ -303,6 +303,17 @@ fn proxy_routes_overrides_and_revokes_access() {
     first.join().unwrap();
     session(&path, &["delete", &feature]);
     assert!(proxy_call(address, &token, "api").starts_with("HTTP/1.1 401"));
+    let report = cli(&path).args(["diagnostics", "--json"]).output().unwrap();
+    let raw = String::from_utf8(report.stdout).unwrap();
+    assert!(!raw.contains(&token) && !raw.contains("feature") && !raw.contains(r#""api""#));
+    let r: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(r["sessions"], 1);
+    assert_eq!(r["services"], 1);
+    assert_eq!(r["proxy"]["requests"], 5);
+    assert_eq!(r["proxy"]["forwarded"], 2);
+    assert_eq!(r["proxy"]["denied"], 2);
+    assert_eq!(r["proxy"]["missing"], 1);
+    assert_eq!(r["events"][0]["action"], "deleted");
     stop(daemon, &path);
 }
 

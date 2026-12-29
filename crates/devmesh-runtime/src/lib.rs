@@ -1,6 +1,8 @@
 //! Same-user HTTP/1 control plane over Unix domain sockets.
 mod workspace;
 use devmesh_protocol::{WORKSPACE_PATH, WorkspaceReply, WorkspaceRequest};
+mod diagnostics;
+use devmesh_protocol::{DIAGNOSTICS_PATH, Diagnostics};
 mod routing;
 use devmesh_protocol::{EXPLAIN_PATH, ExplainRequest, RouteExplanation};
 mod services;
@@ -124,6 +126,19 @@ async fn handle(
     store: Arc<Mutex<Store>>,
     proxy: Option<SocketAddr>,
 ) -> Response<Full<Bytes>> {
+    if authorized && req.uri().path() == DIAGNOSTICS_PATH {
+        if req.method() != Method::GET {
+            return failure(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+        }
+        return match tokio::task::spawn_blocking(move || {
+            store.lock().map_err(|_| Error::Storage)?.diagnostics()
+        })
+        .await
+        {
+            Ok(Ok(report)) => json_response(StatusCode::OK, serde_json::json!(report).to_string()),
+            _ => failure(StatusCode::INTERNAL_SERVER_ERROR, "diagnostics_failed"),
+        };
+    }
     let explain_request = req.uri().path() == EXPLAIN_PATH;
     let workspace_request = req.uri().path() == WORKSPACE_PATH;
     let token_request = req.uri().path() == TOKEN_PATH;
@@ -250,6 +265,7 @@ pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
             .map_err(|_| anyhow::anyhow!("cannot load routing table"))?;
         eprintln!("DevMesh proxy on {address}");
     }
+    let stats = db.telemetry.proxy.clone();
     let store = Arc::new(Mutex::new(db));
     let mut sweep = tokio::time::interval(Duration::from_secs(1));
     eprintln!("DevMesh listening on {}", path.display());
@@ -265,7 +281,7 @@ pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
             Some(_) = traffic.join_next()=>{},
             accepted=async {tcp.as_ref().expect("enabled proxy").accept().await}, if tcp.is_some() && traffic.len()<128=>{
                 let (stream,_)=accepted?;
-                traffic.spawn(devmesh_net::serve_connection(stream,routes.clone()));
+                traffic.spawn(devmesh_net::serve_connection(stream,routes.clone(),stats.clone()));
             }
             Some(_) = connections.join_next() => {},
             accepted = listener.accept(), if connections.len() < 64 => {
@@ -288,6 +304,17 @@ pub async fn serve(path: &Path, bind: Option<SocketAddr>) -> Result<()> {
     while traffic.join_next().await.is_some() {}
     while connections.join_next().await.is_some() {}
     Ok(())
+}
+
+pub async fn diagnostics(path: &Path) -> Result<Diagnostics> {
+    let bytes = request(
+        path,
+        Request::get(DIAGNOSTICS_PATH).body(Full::new(Bytes::new()))?,
+    )
+    .await?;
+    let report: Diagnostics = serde_json::from_slice(&bytes)?;
+    ensure!(report.api_version == API_VERSION, "unsupported API version");
+    Ok(report)
 }
 
 pub async fn status(path: &Path) -> Result<Status> {

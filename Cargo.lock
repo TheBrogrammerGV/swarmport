@@ -203,6 +203,7 @@ name = "devmesh-net"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "devmesh-protocol",
  "http-body-util",
  "hyper",
  "hyper-util",

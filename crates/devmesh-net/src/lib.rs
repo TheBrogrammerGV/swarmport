@@ -1,5 +1,6 @@
 //! Loopback HTTP/1 proxy. Route lookup never calls the control database.
 use bytes::Bytes;
+use devmesh_protocol::ProxyStats;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, body::Incoming, client, server,
@@ -11,6 +12,10 @@ use std::{
     convert::Infallible,
     net::SocketAddr,
     time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
 };
 use tokio::{net::TcpStream, sync::watch, time::timeout};
 
@@ -165,13 +170,31 @@ async fn forward(
     Ok(Response::from_parts(parts, Full::new(bytes)))
 }
 
-pub async fn serve_connection(stream: TcpStream, routes: watch::Receiver<Snapshot>) {
+pub async fn serve_connection(
+    stream: TcpStream,
+    routes: watch::Receiver<Snapshot>,
+    stats: Arc<Mutex<ProxyStats>>,
+) {
     let service = service_fn(move |req| {
         let routes = routes.clone();
+        let stats = stats.clone();
         async move {
+            let start = Instant::now();
             let result = timeout(Duration::from_secs(10), forward(req, routes))
                 .await
                 .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT));
+            if let Ok(mut stats) = stats.lock() {
+                let elapsed = start.elapsed().as_micros() as u64;
+                stats.requests += 1;
+                stats.total_us = stats.total_us.saturating_add(elapsed);
+                stats.max_us = stats.max_us.max(elapsed);
+                match &result {
+                    Ok(_) => stats.forwarded += 1,
+                    Err(StatusCode::UNAUTHORIZED) => stats.denied += 1,
+                    Err(StatusCode::NOT_FOUND) => stats.missing += 1,
+                    Err(_) => stats.failures += 1,
+                }
+            }
             Ok::<_, Infallible>(result.unwrap_or_else(|code| {
                 let mut reply = Response::new(Full::new(Bytes::new()));
                 *reply.status_mut() = code;

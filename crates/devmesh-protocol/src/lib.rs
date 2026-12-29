@@ -147,3 +147,35 @@ pub struct RouteExplanation {
     pub decision: String,
     pub address: Option<std::net::SocketAddr>,
 }
+
+pub const DIAGNOSTICS_PATH: &str = "/v1/diagnostics";
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ProxyStats {
+    pub requests: u64,
+    pub forwarded: u64,
+    pub denied: u64,
+    pub missing: u64,
+    pub failures: u64,
+    pub total_us: u64,
+    pub max_us: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SessionEvent {
+    pub timestamp_ms: i64,
+    pub session_id: i64,
+    pub action: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Diagnostics {
+    pub api_version: u32,
+    pub uptime_ms: u64,
+    pub revision: Option<u64>,
+    pub sessions: u64,
+    pub services: u64,
+    pub processes: usize,
+    pub proxy: ProxyStats,
+    pub events: Vec<SessionEvent>,
+}

@@ -2,7 +2,7 @@
 
 A local Rust runtime for routing application traffic across independent development sessions.
 
-**M6 · Local MCP integration.** Developers and coding agents can manage isolated service registrations through the CLI and MCP. A local daemon binds Git worktrees to sessions, supervises processes and routes HTTP requests on macOS and Linux.
+**M7 · Diagnostics and release validation.** Developers and coding agents can manage isolated service registrations through the CLI and MCP. A local daemon binds Git worktrees to sessions, supervises processes and routes HTTP requests on macOS and Linux.
 
 ## Try it
 
@@ -107,6 +107,19 @@ The adapter can register an endpoint without starting the application. For live 
 Release sessions explicitly. Disconnecting leaves an owned session alive until its lease expires. Read-only access applies to the adapter's tools. A client with independent shell access as the daemon user can still invoke the CLI.
 
 Run `cargo test --locked -p devmesh --test control mcp::` to exercise the stdio protocol and five concurrent client routes.
+
+## Diagnose and validate
+
+Run `cargo run -- diagnostics` or `cargo run -- diagnostics --json` against the daemon. The report includes active session and service counts, tracked processes, routing revision, proxy outcomes, handler times and the latest 64 session events. It excludes names, endpoints, tokens, payloads and command arguments.
+
+From the source checkout, run the native release checks and five-worktree benchmark with Git, Python 3.9+ and standard Unix tools available.
+
+```sh
+sh scripts/package.sh
+python3 benches/workflows.py > target/workflows.json
+```
+
+See the [benchmark method and local sample](docs/benchmarks/README.md) and [private release checklist](docs/release.md). No release is published by these commands.
 
 ## Getting started
 
