@@ -1,5 +1,6 @@
 mod mcp;
 mod setup;
+mod worktree;
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 use swarmport_protocol::{Service, ServiceAction, ServiceCommand, SessionCommand};
@@ -59,6 +60,10 @@ enum Command {
         #[arg(long)]
         proxy: Option<std::net::SocketAddr>,
     },
+    /// Start a command in this worktree's session, creating the session if needed
+    Up(worktree::Up),
+    /// Stop this worktree's processes and delete its session unless it is persistent
+    Down,
     /// Bind an existing Git worktree and manage foreground processes
     Workspace {
         #[arg(long)]
@@ -226,6 +231,8 @@ async fn main() -> ExitCode {
             }else{println!("Proxy disabled");}
             for event in r.events {println!("{}  session {}  {}",event.timestamp_ms,event.session_id,event.action);}
         }),
+        Command::Up(args) => worktree::up(&path, args).await,
+        Command::Down => worktree::down(&path).await,
         Command::Mcp { session } => mcp::run(path.clone(), session).await,
         Command::Workspace {
             session,
@@ -266,13 +273,7 @@ async fn main() -> ExitCode {
                     println!("No worktree bound.");
                 }
                 for p in reply.completed {
-                    let outcome=match (p.exit_code,p.signal){
-                        _ if p.stopped=>"stopped".to_owned(),
-                        (Some(code),_)=>format!("exit {code}"),
-                        (_,Some(signal))=>format!("signal {signal}"),
-                        _=>"unknown outcome".to_owned(),
-                    };
-                    println!("{}  PID {}  {}",p.name,p.pid,outcome);
+                    println!("{}  PID {}  {}", p.name, p.pid, p.outcome());
                 }
                 for p in reply.processes {
                     println!(

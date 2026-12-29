@@ -32,6 +32,8 @@ pub enum Error {
     ProcessFull,
     Spawn,
     Managed,
+    SessionBound,
+    DefaultNameTaken,
 }
 
 impl From<rusqlite::Error> for Error {
@@ -48,7 +50,23 @@ pub(super) fn now() -> i64 {
         .as_millis() as i64
 }
 
-fn insert_session(
+pub(super) fn default_name(root: &Path) -> String {
+    root.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("project")
+        .chars()
+        .take(63)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+pub(super) fn insert_session(
     tx: &rusqlite::Transaction<'_>,
     name: &str,
     time: i64,
@@ -137,22 +155,8 @@ impl Store {
                     }
                     Some(id)
                 } else {
-                    let default_name = root
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("project")
-                        .chars()
-                        .take(63)
-                        .map(|c| {
-                            if c.is_ascii_alphanumeric() || c == '_' {
-                                c
-                            } else {
-                                '-'
-                            }
-                        })
-                        .collect::<String>();
-                    let id =
-                        insert_session(&tx, name.as_deref().unwrap_or(&default_name), time, None)?;
+                    let name = name.clone().unwrap_or_else(|| default_name(&root));
+                    let id = insert_session(&tx, &name, time, None)?;
                     tx.execute(
                         "INSERT INTO worktrees(session_id,path) VALUES(?1,?2)",
                         params![id, path],

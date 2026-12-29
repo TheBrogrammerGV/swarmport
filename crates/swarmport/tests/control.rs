@@ -16,6 +16,17 @@ fn cli(path: &Path) -> Command {
 struct Daemon(Child);
 impl Drop for Daemon {
     fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = Command::new("kill")
+                .args(["-TERM", &self.0.id().to_string()])
+                .status();
+            for _ in 0..100 {
+                if !matches!(self.0.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -491,6 +502,9 @@ fn completed_commands_are_bounded_and_scoped_to_the_binding() {
     assert_eq!(run(&bind)["completed"], serde_json::json!([]));
     stop(daemon, &path);
 }
+
+#[path = "control/up.rs"]
+mod up;
 
 mod mcp {
     use super::*;
